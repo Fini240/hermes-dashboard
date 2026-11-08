@@ -94,6 +94,7 @@ instead of drifting across forked copies. See `.env.example` for the annotated l
 | `HERMES_STATE_SYNC_SECONDS` | Token sync interval (default 15; 60 s after a failure or with no page open) |
 | `HERMES_ALLOWED_HOSTS` | Extra host names (comma list) the page may be opened under. IP addresses, `localhost`, bare MagicDNS names and `*.ts.net` always work; any other `Host`/`Origin` is refused for writes and control paths (DNS-rebinding / CSRF guard) |
 | `HERMES_H3_URL` / `HERMES_H3_KEY` | h3-engine on the PC for the Video tab; blank = the tab says it is not configured |
+| `HERMES_WIN_EFI_LABEL` / `HERMES_LINUX_EFI_LABEL` | Firmware boot-entry labels for *Boot into* (default `Windows Boot Manager` / `Garuda`; see `efibootmgr`) |
 
 ## Studio: video (MiniMax H3) and pictures
 
@@ -108,6 +109,22 @@ remember which one had the card, take `h3-awake.service` so the PC cannot sleep 
 `llm-engine restore` a few minutes after the last video. `llm-engine` refuses any switch while a
 video renders, and choosing an engine under Manage ends the loan early. `pc-setup/sudoers-h3-engine`
 lets the desktop user run exactly those three commands.
+
+## Boot into Linux or Windows
+
+For a dual-boot PC, Manage can pick the OS — also from away. While the PC is asleep
+or off, *Wake into Linux / Windows* wakes it and, if the other OS comes up, restarts it
+into the chosen one. While it runs, *Restart into …* (Power card) does the switch.
+Progress shows in both cards (`snap["boot"]`, `POST /api/boot {"os": "windows"}`).
+
+- **One-time boot via UEFI `BootNext`, not `grub-reboot`.** With `/boot` on btrfs GRUB
+  cannot write `grubenv`, so its `next_entry` would never be cleared and every later
+  boot would land in the other OS. The firmware clears `BootNext` itself after one
+  boot. Linux sets it with `efibootmgr -n`, Windows with
+  `bcdedit /set {fwbootmgr} bootsequence` (the ssh user must be an administrator).
+- **Timing (RX 6700 XT box):** running → other OS ≈ 50 s; asleep → other OS ≈ 75 s.
+- **Windows serves Ollama only after a login** (the serve task is at-logon), so a
+  remote *Wake into Windows* gives ssh and the stats, not the model.
 
 ## Monitors off, machine on
 

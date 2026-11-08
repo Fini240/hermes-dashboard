@@ -565,6 +565,147 @@ def power_action(action):
     return _ssh_action(target, remote, "queued", done, 15)
 
 
+# --- choosing the OS ------------------------------------------------------------
+# The PC dual-boots, and the dashboard can pick which OS it comes up in, also
+# from away: while it runs, the running OS sets a one-time boot entry and
+# restarts; while it sleeps or is off, it is woken first (into whatever it was
+# or its default) and then restarted into the chosen one.
+#
+# The one-time entry is UEFI BootNext, not GRUB's grub-reboot: /boot lives on
+# btrfs, which GRUB cannot write, so its next_entry would never be cleared and
+# every later boot would land in the other OS too. The firmware clears BootNext
+# itself after one boot, so the worst a failed switch costs is one wrong boot.
+# Linux sets it with efibootmgr -n, Windows with bcdedit {fwbootmgr} bootsequence.
+OS_CHOICES = ("linux", "windows")
+WIN_EFI_LABEL = os.environ.get("HERMES_WIN_EFI_LABEL", "Windows Boot Manager")
+LINUX_EFI_LABEL = os.environ.get("HERMES_LINUX_EFI_LABEL", "Garuda")
+BOOT_WAKE_S = 180      # from the magic packet until either OS answers ssh
+BOOT_SWITCH_S = 300    # from the restart until the chosen OS answers ssh
+
+# Run on Linux as root: find the firmware entry by its label, arm BootNext,
+# read it back, then restart detached (same reason as power_action).
+REBOOT_LINUX_SH = r"""want=__LABEL__
+n=$(efibootmgr | grep -F "* $want" | head -n1 | cut -c5-8)
+[ -n "$n" ] || { echo "no firmware boot entry called $want"; exit 1; }
+efibootmgr -q -n "$n" || { echo "efibootmgr could not set BootNext"; exit 1; }
+efibootmgr | grep -q "^BootNext: $n" || { echo "BootNext did not stick"; exit 1; }
+nohup sh -c 'sleep 1; systemctl reboot' >/dev/null 2>&1 &
+echo queued
+"""
+
+# Run on Windows: {bootmgr} is the Windows Boot Manager's fixed name; any other
+# OS is found by its label in the firmware list. bcdedit's field names are
+# localised, so the block is matched on the label and the GUID pulled out of it.
+REBOOT_WIN_PS = r"""$ErrorActionPreference = 'Stop'
+$want = '__LABEL__'
+if ($want -eq '{bootmgr}') { $id = '{bootmgr}' } else {
+  $blocks = ((bcdedit /enum firmware) -join "`n") -split "`n\s*`n"
+  $b = $blocks | Where-Object { $_ -match [regex]::Escape($want) } | Select-Object -First 1
+  if (-not $b) { "no firmware boot entry called $want"; exit 1 }
+  $id = [regex]::Match($b, '\{[0-9a-fA-F-]{36}\}').Value
+  if (-not $id) { "no id for $want"; exit 1 }
+}
+$out = bcdedit /set '{fwbootmgr}' bootsequence $id 2>&1
+if ($LASTEXITCODE -ne 0) { "bcdedit: $out"; exit 1 }
+shutdown /r /t 5 | Out-Null
+'queued'
+"""
+
+_boot = {"target": None, "phase": "idle", "message": "", "at": None}
+_boot_lock = threading.Lock()
+
+
+def reboot_into(target):
+    """Restart the running OS into `target`. Returns (ok, message)."""
+    current = pc_os()
+    if current == "windows":
+        label = "{bootmgr}" if target == "windows" else LINUX_EFI_LABEL
+        ps = REBOOT_WIN_PS.replace("__LABEL__", label.replace("'", "''"))
+        return _ssh_action(WIN_USER + "@" + HOST, _win_cmd(ps), "queued",
+                           "restarting into %s" % target.capitalize(), 30)
+    if current == "linux":
+        label = WIN_EFI_LABEL if target == "windows" else LINUX_EFI_LABEL
+        sh = REBOOT_LINUX_SH.replace("__LABEL__", shlex.quote(label))
+        return _ssh_action("root@" + HOST, sh, "queued",
+                           "restarting into %s" % target.capitalize(), 20)
+    return False, "the PC is not answering"
+
+
+def _seen_os():
+    """The OS answering ssh right now, or None while the PC is unreachable."""
+    s = _snap()
+    return (s.get("pc") or {}).get("os") if s.get("host_stats") else None
+
+
+def _boot_set(phase, message):
+    with _boot_lock:
+        _boot.update(phase=phase, message=message)
+
+
+def _boot_wait(want, limit, every=None):
+    """Wait until the answering OS satisfies want(os). `every` re-sends the
+    magic packet that often (a sleeping NIC can miss the first one)."""
+    end, last = time.time() + limit, time.time()
+    while time.time() < end:
+        mark_view()                     # keep the poller on its fast cadence
+        os_ = _seen_os()
+        if want(os_):
+            return os_
+        if every and time.time() - last > every:
+            wake()
+            last = time.time()
+        time.sleep(2)
+    return None
+
+
+def _boot_job(target):
+    name = target.capitalize()
+    try:
+        current = _seen_os()
+        if current is None:
+            _boot_set("waking", "waking the PC…")
+            ok, msg = wake()
+            if not ok:
+                return _boot_set("failed", "could not wake the PC: " + msg)
+            current = _boot_wait(lambda o: o is not None, BOOT_WAKE_S, every=30)
+            if current is None:
+                return _boot_set("failed", "woke it, but neither OS answered within %d s" % BOOT_WAKE_S)
+        if current == target:
+            return _boot_set("done", "%s is running" % name)
+        _boot_set("restarting", "%s is up, restarting into %s…" % (current.capitalize(), name))
+        ok, msg = reboot_into(target)
+        if not ok:
+            return _boot_set("failed", "could not restart: " + msg)
+        if _boot_wait(lambda o: o == target, BOOT_SWITCH_S) is None:
+            return _boot_set("failed", "%s did not answer within %d s of the restart" % (name, BOOT_SWITCH_S))
+        _boot_set("done", "%s is running" % name + (
+            " (Ollama starts once you log in)" if target == "windows" else ""))
+    except Exception as e:              # never leave the job stuck at "running"
+        traceback.print_exc(file=sys.stderr)
+        _boot_set("failed", ("boot switch crashed: %s" % e)[:160])
+
+
+def boot_action(target):
+    """Start bringing the PC up in `target`. Returns (ok, message) at once;
+    the job's progress is in snap["boot"]."""
+    if target not in OS_CHOICES:
+        return False, "unknown OS"
+    with _boot_lock:
+        if _boot["phase"] in ("waking", "restarting"):
+            return False, "already switching to %s" % _boot["target"].capitalize()
+        if _seen_os() == target:
+            return True, "%s is already running" % target.capitalize()
+        _boot.update(target=target, phase="waking" if _seen_os() is None else "restarting",
+                     message="starting…", at=time.time())
+    threading.Thread(target=_boot_job, args=(target,), daemon=True).start()
+    return True, "switching to %s" % target.capitalize()
+
+
+def boot_status():
+    with _boot_lock:
+        return dict(_boot)
+
+
 _snapshot = {"ok": False, "stale": True, "error": "starting up"}
 # Sparkline history for the page's Monitor while Strata is not the one answering
 # (Strata keeps its own). Same series names as Strata's /metrics "history", plus
@@ -1055,7 +1196,9 @@ def poll_once(st, t0):
                            (None if not STATE_SYNCED["at"]
                             else t0 - STATE_SYNCED["at"])),
             "tokens_sync_error": STATE_SYNCED["error"] if STATE_SYNC_FROM else None,
-            "agent": agent}
+            "agent": agent,
+            # Progress of a Manage → "Boot into" request (see boot_action).
+            "boot": boot_status()}
 
     if pc:
         snap["pc"] = pc_stats(pc, cpu_watts, cpu_pct)
@@ -1907,7 +2050,9 @@ class Handler(BaseHTTPRequestHandler):
             mark_view()           # somebody is watching: keep (or get) the poller at full speed
         if path == "api/stats":
             with _lock:
-                return self._send(200, json.dumps(_snapshot).encode())
+                snap = dict(_snapshot)
+            snap["boot"] = boot_status()    # live: a just-pressed switch must not show the last job's "done"
+            return self._send(200, json.dumps(snap).encode())
         if path == "api/models":
             try:
                 return self._send(200, installed_models(_snap()))
@@ -2002,6 +2147,8 @@ class Handler(BaseHTTPRequestHandler):
             mark_view()           # a button was pressed: show its effect at full poll speed
         if path == "api/power":
             ok, msg = power_action(self._json_field(raw, "action"))
+        elif path == "api/boot":
+            ok, msg = boot_action(self._json_field(raw, "os"))
         elif path == "api/display":
             ok, msg = display_action(self._json_field(raw, "action"))
         elif path == "api/rgbauto":

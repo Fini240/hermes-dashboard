@@ -58,7 +58,7 @@
 .mg-dot.on{background:var(--st-accent);opacity:1;box-shadow:0 0 0 3px var(--st-accent-tint)}
 .mg-dot.warn{background:var(--st-warn);opacity:1;box-shadow:0 0 0 3px var(--st-warn-tint)}
 .mg-dot.off{background:var(--st-danger);opacity:1;box-shadow:0 0 0 3px var(--st-danger-tint)}
-.mg-btn.armed{background:var(--st-warn-tint);color:var(--st-warn-text);border-color:var(--st-warn)}
+.mg-btn.armed,.mg-boot.armed{background:var(--st-warn-tint);color:var(--st-warn-text);border-color:var(--st-warn)}
 .mg-btn.danger.armed{background:var(--st-danger-tint);color:var(--st-danger-text);border-color:var(--st-danger)}
 .mg-sw{width:16px;height:16px;border-radius:50%;border:1px solid rgba(255,255,255,.18);opacity:.4;cursor:pointer;flex:none}
 .mg-sw.on{opacity:1;box-shadow:0 0 0 3px var(--st-line)}
@@ -126,6 +126,12 @@
         <span class="card-title">__PC_NAME__ is asleep or off</span>
         <p class="muted">Chat and the model are not available until it wakes. Waking takes about 10 seconds from sleep.</p>
         <div class="mg-row"><button class="st-btn st-btn--primary" id="mg-wake">${icon("bolt")}Wake __PC_NAME__</button></div>
+        <div class="mg-row">
+          <button class="st-btn st-btn--secondary mg-boot" data-os="linux">Wake into Linux</button>
+          <button class="st-btn st-btn--secondary mg-boot" data-os="windows">Wake into Windows</button>
+        </div>
+        <p class="muted small">Wake brings back whatever was running. Wake into … restarts it into that OS if the other
+          one comes up — about a minute longer. Windows serves Ollama only once someone logs in.</p>
         <div class="mg-msg" id="mg-wake-msg"></div>
       </div>
       <div class="st-card" id="mg-eng-card" tabindex="-1">
@@ -149,6 +155,7 @@
         <div class="mg-row">
           <button class="st-btn st-btn--secondary mg-btn" data-act="suspend">Suspend</button>
           <button class="st-btn st-btn--secondary mg-btn danger" data-act="poweroff">Shut down</button>
+          <button class="st-btn st-btn--secondary mg-boot mg-boot--restart" id="mg-reboot" data-os="windows" disabled>Restart into Windows</button>
         </div>
         <div class="toggle-row"><span>Monitors<br><span class="muted small" id="mg-mon-sub">–</span></span>
           <button class="st-toggle" id="mg-mon" role="switch" aria-checked="false" aria-label="Monitors" disabled></button></div>
@@ -191,6 +198,7 @@
     for (const b of $("mg-rgb").querySelectorAll("button")) b.onclick = () => post("/api/rgb", {color: b.dataset.c}, "mg-rgb-msg");
     $("mg-auto").onclick = () => post("/api/rgbauto", {on: $("mg-auto").getAttribute("aria-checked") !== "true"}, "mg-rgb-msg");
     $("mg-wake").onclick = doWake;
+    for (const b of document.querySelectorAll(".mg-boot")) b.onclick = () => doBoot(b);
     paintTarget();
   }
 
@@ -413,6 +421,40 @@
     $("mg-mon-sub").textContent = on ? "turning on…" : "turning off…";
     await post("/api/display", {action: on ? "on" : "off"}, "mg-pw-msg");
   }
+  // Boot into an OS. Waking needs no confirmation (nothing is running to lose); restarting a running PC does.
+  const osName = (o) => (o === "windows" ? "Windows" : "Linux");
+  const bootLabel = (b) => `${b.id === "mg-reboot" ? "Restart" : "Wake"} into ${osName(b.dataset.os)}`;
+  let bootPosted = 0;
+  async function doBoot(b) {
+    if (b.disabled) return;
+    const restart = b.id === "mg-reboot", msgId = restart ? "mg-pw-msg" : "mg-wake-msg";
+    if (restart && !b.classList.contains("armed")) {
+      b.classList.add("armed"); b.textContent = `Confirm restart`;
+      clearTimeout(b._t); b._t = setTimeout(() => { b.classList.remove("armed"); b.textContent = bootLabel(b); }, 5000);
+      $(msgId).textContent = `Click again within 5 seconds — anything open on the PC is closed.`;
+      return;
+    }
+    clearTimeout(b._t); b.classList.remove("armed"); b.textContent = bootLabel(b);
+    bootPosted = Date.now();
+    for (const o of document.querySelectorAll(".mg-boot")) o.disabled = true;
+    await post("/api/boot", {os: b.dataset.os}, msgId);
+  }
+  function paintBoot(s) {
+    const bt = s.boot || {}, running = bt.phase === "waking" || bt.phase === "restarting";
+    const fresh = running || (bt.at && Date.now() / 1000 - bt.at < 600 && bt.phase !== "idle");
+    const r = $("mg-reboot"), cur = s.host_stats ? (s.pc || {}).os : null;
+    if (cur && !r.classList.contains("armed")) {
+      r.dataset.os = cur === "windows" ? "linux" : "windows"; r.textContent = bootLabel(r);
+    }
+    const settling = Date.now() - bootPosted < 3000;   // the POST answered, the next poll has not shown the job yet
+    r.disabled = running || settling || !cur;
+    for (const b of document.querySelectorAll("#mg-asleep .mg-boot")) b.disabled = running || settling;
+    $("mg-wake").disabled = $("mg-wake").disabled || running;
+    if (fresh && bt.message) {
+      const line = `${osName(bt.target)}: ${bt.message}`;
+      $("mg-wake-msg").textContent = line; $("mg-pw-msg").textContent = line;
+    }
+  }
   async function doWake() {
     const b = $("mg-wake"); b.disabled = true;
     const r = await post("/api/wake", {}, "mg-wake-msg");
@@ -439,9 +481,10 @@
     $("mg-pc-dot").className = "mg-dot " + (starting ? "" : asleep ? "off" : s.host_stats ? "on" : "warn");
     $("mg-pc-text").textContent = starting ? "Waiting for the first reading…" : asleep ? "Asleep or off"
       : !s.host_stats ? "Online — no host metrics (SSH probe not answering)"
-      : ["Online", p.uptime != null ? `up ${dur(p.uptime)}` : "", p.total_watts != null ? `${Math.round(p.total_watts)} W (est.)` : ""]
+      : ["Online", p.os ? osName(p.os) : "", p.uptime != null ? `up ${dur(p.uptime)}` : "", p.total_watts != null ? `${Math.round(p.total_watts)} W (est.)` : ""]
           .filter(Boolean).join(" · ");
     for (const b of document.querySelectorAll(".mg-btn")) if (!b.classList.contains("armed")) b.disabled = !s.host_stats;
+    paintBoot(s);
 
     // engine. A change (another engine, another Strata model) also reloads the chat's model info in app.js.
     const e = s.engine;
