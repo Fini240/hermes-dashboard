@@ -158,3 +158,23 @@ body { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-ins
   .state-act { margin-left: 0; }
   #pill-short { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
+
+/* ---------- embedded in another app (?embed=…, app.js): that app has its own tabs and title */
+html[data-embed] .st-header, html[data-embed] .st-tabs { display: none !important; }
+html[data-embed="chat"] .chat-model-option[data-t="builder"] { display: none; }
+html[data-embed="builder"] #chat-target { display: none; }
+
+/* ---------- PhoneCast skin (index.html sets data-skin and the colours from the app): the app's own system font,
+   its rounder cards and pill buttons, flat surfaces instead of shadows. */
+html[data-skin="phonecast"] {
+  --st-font: system-ui, -apple-system, "Roboto", "Segoe UI", sans-serif;
+  --st-r-sm: 10px; --st-r-md: 16px; --st-r-lg: 22px; --st-r-xl: 26px;
+  --st-sh-card: none; --st-sh-bar: none;
+  --st-fw-black: 700;
+}
+html[data-skin="phonecast"] body { background: var(--st-bg); }
+html[data-skin="phonecast"] .st-btn:not(.st-btn--icon) { border-radius: var(--st-r-pill); }
+html[data-skin="phonecast"] .st-card, html[data-skin="phonecast"] .st-composer { border-color: transparent; }
+html[data-skin="phonecast"] .st-composer { background: var(--st-surface); }
+/* your messages: the app's tonal colour (like its tonal buttons), not the loud accent */
+html[data-skin="phonecast"] .st-msg--user .st-bubble { background: var(--st-accent-tint); color: var(--pc-ontint, var(--st-ink)); }

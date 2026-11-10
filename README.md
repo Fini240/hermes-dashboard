@@ -232,6 +232,15 @@ Why it is built that way:
   the other boot — that file is no longer the truth. It is what this machine last
   applied, not a read-back.
 
+## Embedded in PhoneCast
+
+`/?embed=chat|builder|studio` shows one view without the header and tab bar, for an app that has its own
+tabs (PhoneCast's PC page on the phone and the Mac). Chat and Builder are separate there: each lists only its
+own chats, and the chosen target stays in memory so the two views don't overwrite each other's setting.
+`&theme=light|dark` follows the app, and `&skin=phonecast` plus hex colours (`bg`, `surface`, `surface2`,
+`accent`, `onaccent`, `tint`, `ontint`, `ink`, `muted`, `line`) give the page the app's own font, rounder
+cards and palette. Only six-digit hex values are accepted.
+
 ## The look
 
 Dark, flat, information-dense — readable at a glance from across the room.

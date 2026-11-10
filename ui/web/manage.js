@@ -20,7 +20,12 @@
   // ---------------------------------------------------------------- chat target
   // Who answers the chat: the model on the PC (Strata or Ollama, whichever holds the GPU) or the Hermes agent
   // (tools, memory, terminal on the Mac). The dashboard server routes on this header; app.js never knows.
-  let target = store.get("dash.chat-target", "model");
+  // Embedded (PhoneCast) the view decides: Builder is its own tab there, Chat never turns into Builder.
+  // Kept in memory only, so a Chat and a Builder view open side by side don't overwrite each other.
+  const embed = (() => { try { const e = new URLSearchParams(location.search).get("embed") || "";
+    return ["chat", "builder"].includes(e) ? e : ""; } catch (err) { return ""; } })();
+  let target = embed === "builder" ? "builder" : store.get("dash.chat-target", "model");
+  if (embed === "chat" && target === "builder") target = "model";
   let preferredModel = store.get("dash.chat-model", ""), selectedModel = "", modelEngine = "";
   let modelList = [], strataModels = [], modelsLoading = false, modelsError = "", modelRefreshAt = 0;
   let engineLoading = false, engineSwitching = false;
@@ -345,7 +350,10 @@
       else loadModels();
     }
   };
-  function setTarget(t) { target = t; store.set("dash.chat-target", t); paintTarget(); }
+  function setTarget(t) {
+    if (embed === "builder") t = "builder"; else if (embed === "chat" && t === "builder") t = "model";
+    target = t; if (!embed) store.set("dash.chat-target", t); paintTarget();
+  }
   // The user picks a target. A Builder chat is tied to its agent session, so switching into or out of
   // Builder with messages on screen starts a new chat instead of mixing the two.
   function chooseTarget(t) {

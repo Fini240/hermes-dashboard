@@ -86,11 +86,17 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
 });
 
 let tab = "chat";
+// ?embed=chat|builder|studio: one view inside another app (PhoneCast). No header, no tab bar, the tab is fixed.
+const EMBED = (() => { try { return new URLSearchParams(location.search).get("embed") || ""; } catch (e) { return ""; } })();
+const EMBED_TAB = {chat: "chat", builder: "chat", studio: "video", video: "video", monitor: "monitor", manage: "manage"}[EMBED] || "";
+if (EMBED_TAB) document.documentElement.dataset.embed = EMBED;
+window.dashEmbed = EMBED_TAB ? EMBED : "";
 function showTab(name) {
+  if (EMBED_TAB) name = EMBED_TAB;
   tab = ["chat", "monitor", "video", "about", "manage"].includes(name) ? name : "chat";
   for (const b of document.querySelectorAll(".st-tab")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
   for (const v of ["chat", "monitor", "video", "about", "manage"]) $(`view-${v}`).hidden = v !== tab;
-  if (location.hash.slice(1) !== tab) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${tab}`);
+  if (!EMBED_TAB && location.hash.slice(1) !== tab) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${tab}`);
   if (tab === "chat") focusInput();
   if (tab === "monitor") loadMcp();
   if (tab === "about") { aboutKey = ""; loadConfig(); }
@@ -366,6 +372,7 @@ function renderStatus(p) {
 }
 // open a tab and bring one of its cards into view (the status bar's and the chat's actions)
 function goTo(name, card) {
+  if (EMBED_TAB && name !== EMBED_TAB) return;   // embedded: the other tabs live in the host app
   showTab(name);
   const el = card && $(card);
   if (el && !el.hidden) { el.scrollIntoView({block: "start"}); el.focus({preventScroll: true}); }

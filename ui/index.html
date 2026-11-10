@@ -18,9 +18,25 @@
 <script>
   // the theme before the first paint: the saved choice, else the system's
   try {
-    const t = localStorage.getItem("strata.theme") ||
+    // ?theme=light|dark: an app embedding a view (PhoneCast) passes its own look
+    const q = new URLSearchParams(location.search).get("theme");
+    const t = (q === "light" || q === "dark" ? q : null) || localStorage.getItem("strata.theme") ||
       (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
     document.documentElement.dataset.theme = t;
+    // An embedding app (PhoneCast) hands over its own look: ?skin=phonecast plus its colours as hex
+    // (bg, surface, surface2, accent, onaccent, tint, ontint, ink, muted, line). Hex only, nothing else gets in.
+    const p = new URLSearchParams(location.search);
+    if (p.get("embed") && p.get("skin") === "phonecast") {
+      const r = document.documentElement, hex = (k) => /^[0-9a-f]{6}$/i.test(p.get(k) || "") ? "#" + p.get(k) : null;
+      r.dataset.skin = "phonecast";
+      const set = (v, k) => { const c = hex(k); if (c) r.style.setProperty(v, c); };
+      set("--st-bg", "bg"); set("--st-surface", "surface"); set("--st-surface-2", "surface2"); set("--st-code-bg", "surface2");
+      set("--st-accent", "accent"); set("--st-accent-hover", "accent"); set("--st-focus", "accent"); set("--st-accent-ink", "onaccent");
+      set("--st-accent-tint", "tint"); set("--st-accent-text", "accent");
+      set("--st-ink", "ink"); set("--st-ink-soft", "ink"); set("--st-code-ink", "ink"); set("--st-ink-muted", "muted"); set("--st-icon", "muted");
+      set("--st-line", "line"); set("--st-line-soft", "line"); set("--pc-ontint", "ontint");
+      const bg = hex("bg"); if (bg) document.querySelector('meta[name="theme-color"]').content = bg;
+    }
   } catch (e) {}
 </script>
 </head>

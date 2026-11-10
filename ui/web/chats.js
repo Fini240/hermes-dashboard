@@ -74,7 +74,10 @@
   function paintList() {
     const nav = $("side-list"); if (!nav) return;
     if (offline) { nav.innerHTML = `<p class="muted small" style="padding:8px">Chat history is only available from a Tailscale device.</p>`; return; }
-    const items = list.filter((c) => !filter || (c.title || "").toLowerCase().includes(filter));
+    // embedded in PhoneCast, Chat and Builder are separate tabs: each lists only its own chats
+    const embed = window.dashEmbed || "";
+    const mine = (c) => embed === "builder" ? c.target === "builder" : embed === "chat" ? c.target !== "builder" : true;
+    const items = list.filter((c) => mine(c) && (!filter || (c.title || "").toLowerCase().includes(filter)));
     let h = "", last = "";
     for (const c of items) {
       const g = group(c.updated);
@@ -191,7 +194,7 @@
     const strip = messages.map((m) => ({...m, images: (m.images || []).map((i) => ({name: i.name})),
                                          files: (m.files || []).map((f) => ({name: f.name}))}));
     try {
-      const body = {messages: strip, target: ls.get("dash.chat-target", "model"), model: window.dashGetModel ? window.dashGetModel() : "",
+      const body = {messages: strip, target: window.dashGetTarget ? window.dashGetTarget() : ls.get("dash.chat-target", "model"), model: window.dashGetModel ? window.dashGetModel() : "",
                     builder: window.dashBuilder ? window.dashBuilder.get() : null};
       const title = betterTitle(messages);
       if (title) body.title = title;
