@@ -297,9 +297,7 @@ function pcState() {
     return {kind: "video-idle", state: "busy", text: "Video · idle", short: "Video", label: "The video engine holds the GPU — idle",
             detail: "chat waits until it gives the GPU back", act: {label: "Give GPU back", tab: "manage", card: "mg-eng-card"}};
   }
-  if (live.state === "loading" || (llmRunning(e) && e.state === "loading"))
-    return {kind: "loading", state: "busy", text: "Strata · loading", short: "Loading",
-            label: `Loading ${engineName(e)}…`, detail: "usually 1–3 minutes"};
+  if (live.state === "loading" || (llmRunning(e) && e.state === "loading")) return loadingState(e);
   if (!lastMetrics) {
     if (!stats && metricsFailures < 3) return {kind: "connecting", state: "idle", text: "Connecting…", short: "…", label: "Connecting…"};
     if (metricsFailures >= 3 || !stats)
@@ -334,6 +332,26 @@ function pcState() {
   const lastText = last && last.decode_tok_s ? `last answer ${fmt(last.output_tokens)} tokens at ${fmt(last.decode_tok_s, 1)} t/s` : "";
   return {kind: "ready", state: "ready", text: `${who} · idle`, short: "Idle", label: `${name} ready`, detail: lastText};
 }
+// Strata starting: which step, how far (the experts filling RAM are most of it), and whether it is stuck.
+// No progress for a minute, or crashes it keeps restarting from, turn the bar red.
+const LOAD_STEP = {start: "Starting", weights: "Reading the weights", experts: "Loading the experts into RAM",
+                   cache: "Filling the GPU cache", almost: "Almost ready"};
+function loadingState(e) {
+  const l = e.load, name = engineName(e);
+  const base = {kind: "loading", state: "busy", text: "Strata · loading", short: "Loading", label: `Loading ${name}…`};
+  if (!l) return {...base, detail: "usually 1–3 minutes"};
+  const gb = (b) => fmt(b / 1e9, 1), pct = Math.round(l.pct);
+  const stuck = l.still_s >= 60, crashing = l.restarts >= 4;
+  const why = l.err === "vram" ? "the GPU memory was still in use" : "it crashed";
+  return {...base, text: `Strata · loading ${pct} %`, pct: l.pct, tone: stuck || crashing ? "danger" : null,
+          state: stuck || crashing ? "error" : "busy",
+          label: stuck ? `${name} seems stuck — no progress for ${l.still_s} s` : base.label,
+          detail: [LOAD_STEP[l.phase] || "",
+                   l.phase === "experts" && l.mem && l.target ? `${gb(l.mem)} / ${gb(l.target)} GB` : "",
+                   `${pct} %`, l.secs != null ? `${l.secs} s` : "",
+                   l.restarts ? `restarted ${l.restarts}× (${why})` : ""],
+          act: stuck || crashing ? {label: "Model engine", tab: "manage", card: "mg-eng-card"} : null};
+}
 // /api/stats older than 15 s (or the server says its poller failed): the numbers may not be current
 function statsStale() {
   if (!stats) return false;
@@ -363,7 +381,8 @@ function renderStatus(p) {
   act.hidden = !p.act;
   if (p.act) { act.textContent = p.act.label; act.onclick = () => goTo(p.act.tab, p.act.card); }
   prog.hidden = p.pct == null;
-  if (p.kind === "reading") prog.dataset.tone = "info"; else delete prog.dataset.tone;
+  const tone = p.tone || (p.kind === "reading" ? "info" : null);
+  if (tone) prog.dataset.tone = tone; else delete prog.dataset.tone;
   $("state-bar").style.width = `${p.pct || 0}%`;
 }
 // open a tab and bring one of its cards into view (the status bar's and the chat's actions)

@@ -224,3 +224,40 @@ class MetricsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StrataLoadTests(unittest.TestCase):
+    """The Monitor's loading bar: phase, memory-based progress, restarts, stall detection."""
+    def setUp(self):
+        dashboard._load_track.clear()
+
+    def test_no_phase_no_progress(self):
+        self.assertIsNone(dashboard.strata_load({"strata_state": "loading"}))
+
+    def test_experts_follow_memory_against_last_full_start(self):
+        pc = {"strata_load_phase": "experts", "strata_load_s": "40", "strata_load_mem": "17500000000",
+              "strata_load_mem_full": "35000000000", "strata_load_about_gb": "38", "strata_restarts": "0"}
+        load = dashboard.strata_load(pc, now=100)
+        self.assertEqual(load["pct"], 50.0)       # 8 + 84 * 0.5
+        self.assertEqual(load["target"], 35000000000)
+        self.assertEqual(load["restarts"], 0)
+
+    def test_falls_back_to_stratas_estimate_and_caps_below_100(self):
+        load = dashboard.strata_load({"strata_load_phase": "experts", "strata_load_mem": "50000000000",
+                                      "strata_load_about_gb": "38"}, now=1)
+        self.assertEqual(load["target"], 38e9)
+        self.assertEqual(load["pct"], 92.0)
+        self.assertEqual(dashboard.strata_load({"strata_load_phase": "almost"}, now=2)["pct"], 98)
+
+    def test_stall_counts_from_last_growth_and_resets_on_restart(self):
+        pc = {"strata_load_phase": "experts", "strata_load_s": "30", "strata_load_mem": "10000000000",
+              "strata_load_about_gb": "38"}
+        self.assertEqual(dashboard.strata_load(pc, now=100)["still_s"], 0)
+        self.assertEqual(dashboard.strata_load(dict(pc, strata_load_s="60"), now=130)["still_s"], 30)
+        grown = dict(pc, strata_load_s="70", strata_load_mem="12000000000")
+        self.assertEqual(dashboard.strata_load(grown, now=140)["still_s"], 0)
+        # systemd restarted it after a crash: elapsed starts over, so does the track
+        again = {"strata_load_phase": "weights", "strata_load_s": "3", "strata_load_mem": "900000000",
+                 "strata_restarts": "1", "strata_load_err": "vram"}
+        load = dashboard.strata_load(again, now=150)
+        self.assertEqual((load["still_s"], load["restarts"], load["err"], load["pct"]), (0, 1, "vram", 5))

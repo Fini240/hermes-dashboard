@@ -1042,6 +1042,42 @@ def pc_stats(pc, cpu_watts, cpu_pct):
     return p
 
 
+# Strata's start, for the Monitor's progress bar (pc-setup/llm-engine reports it).
+# Phases in order; the experts (~30 GB into RAM) are nearly all of the wait, so
+# that stretch of the bar follows the memory the unit has filled so far against
+# what the last full start of this model took (or Strata's own "about N GB").
+_LOAD_PHASES = {"start": 2, "weights": 5, "experts": 8, "cache": 93, "almost": 98}
+_load_track = {}   # memory high-water mark and when it last grew, to tell slow from stuck
+
+
+def strata_load(pc, now=None):
+    """Progress of a running Strata start, or None when the probe sent none."""
+    phase = pc.get("strata_load_phase")
+    if phase not in _LOAD_PHASES:
+        return None
+    now = time.time() if now is None else now
+    mem, full = _num(pc, "strata_load_mem"), _num(pc, "strata_load_mem_full")
+    about = _num(pc, "strata_load_about_gb")
+    target = full or (about * 1e9 if about else None)
+    pct = _LOAD_PHASES[phase]
+    if phase == "experts" and mem and target:
+        pct = 8 + 84 * min(1.0, mem / target)
+    # A new start (elapsed went backwards: systemd restarted it) begins a new track.
+    secs = _num(pc, "strata_load_s")
+    t = _load_track
+    if not t or (secs is not None and t.get("secs") is not None and secs + 5 < t["secs"]):
+        t.clear()
+        t.update(mem=0, phase=None, moved=now)
+    if (mem and mem > t["mem"] + 256 * 2**20) or phase != t["phase"]:
+        t["moved"] = now
+    t.update(mem=max(t["mem"], mem or 0), phase=phase, secs=secs)
+    restarts = int(_num(pc, "strata_restarts") or 0)
+    return {"phase": phase, "pct": round(min(pct, 99), 1), "secs": secs,
+            "mem": mem, "target": target, "restarts": restarts,
+            "err": pc.get("strata_load_err") or None,
+            "still_s": round(now - t["moved"])}
+
+
 def poll_once(st, t0):
     """One poller cycle: probe everything and return the new snapshot.
 
@@ -1065,6 +1101,10 @@ def poll_once(st, t0):
             engine = {"active": "strata",
                       "state": pc.get("strata_state") or "loading",
                       "model": pc.get("strata_model") or "strata"}
+            if engine["state"] in ("loading", "activating"):
+                engine["load"] = strata_load(pc, t0)
+            else:
+                _load_track.clear()
             tps = _num(pc, "strata_tok_s")
             if engine["state"] == "generating" and tps and tps > 0:
                 gen_rate, gen_age = tps, 0.0
