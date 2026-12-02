@@ -18,7 +18,7 @@
                   set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private window */ } } };
 
   // ---------------------------------------------------------------- chat target
-  // Who answers the chat: the model on the PC (Strata or Ollama, whichever holds the GPU) or the Hermes agent
+  // Who answers the chat: the model on the PC (Strata, when it holds the GPU) or the Hermes agent
   // (tools, memory, terminal on the Mac). The dashboard server routes on this header; app.js never knows.
   // Embedded (PhoneCast) the view decides: Builder is its own tab there, Chat never turns into Builder.
   // Kept in memory only, so a Chat and a Builder view open side by side don't overwrite each other.
@@ -136,15 +136,15 @@
           <button class="st-btn st-btn--secondary mg-boot" data-os="windows">Wake into Windows</button>
         </div>
         <p class="muted small">Wake brings back whatever was running. Wake into … restarts it into that OS if the other
-          one comes up — about a minute longer. Windows serves Ollama only once someone logs in.</p>
+          one comes up — about a minute longer.</p>
         <div class="mg-msg" id="mg-wake-msg"></div>
       </div>
       <div class="st-card" id="mg-eng-card" tabindex="-1">
         <span class="card-title">Model engine</span>
         <p class="muted small">Only one runs at a time — each needs the whole GPU.</p>
         <div class="mg-opts" id="mg-eng">
-          <button class="mg-opt" data-eng="ollama"><span class="mg-dot"></span><span class="mg-opt__name">Ollama</span>
-            <small class="mg-opt__sub">Everyday models · fastest · lets the PC sleep when idle</small></button>
+          <button class="mg-opt" data-eng="off"><span class="mg-dot"></span><span class="mg-opt__name">Off</span>
+            <small class="mg-opt__sub">GPU free for games and videos · lets the PC sleep when idle</small></button>
           <button class="mg-opt" data-eng="strata" data-model="qwen3.8-flash-next-q2_0"><span class="mg-dot"></span><span class="mg-opt__name">Strata Q2_0</span>
             <small class="mg-opt__sub">The full 125B model · loads in 1–3 min · keeps the PC awake</small></button>
           <button class="mg-opt" data-eng="strata" data-model="qwen3.8-flash-next-coder-iq1_m"><span class="mg-dot"></span><span class="mg-opt__name">Strata Coder</span>
@@ -236,7 +236,6 @@
         toggleModels(false, true); switchEngine("strata", option.dataset.model); return;
       }
       selectedModel = option.dataset.model;
-      if (modelEngine === "ollama") { preferredModel = selectedModel; store.set("dash.chat-model", selectedModel); }
       toggleModels(false, true); paintModels(); paintTarget();
       if (typeof saveChat === "function") saveChat();
     };
@@ -302,12 +301,8 @@
       if (!r.ok) throw new Error(data.error?.message || "Could not read installed models.");
       modelEngine = data.engine; modelList = data.data || []; modelsError = "";
       strataModels = data.strata_models || []; engineLoading = data.state === "loading" || data.state === "error";
-      const wanted = modelEngine === "ollama" ? preferredModel : selectedModel;
-      selectedModel = modelEngine === "strata" ? data.default : modelList.some((m) => m.id === wanted) ? wanted
+      selectedModel = modelEngine === "strata" ? data.default : modelList.some((m) => m.id === selectedModel) ? selectedModel
         : modelList.some((m) => m.id === data.default) ? data.default : modelList[0]?.id || "";
-      if (modelEngine === "ollama" && selectedModel) {
-        preferredModel = selectedModel; store.set("dash.chat-model", selectedModel);
-      }
     } catch (e) {
       modelsError = e.name === "TimeoutError" ? "The PC did not answer in time." : e.message;
       selectedModel = ""; modelList = [];
@@ -326,12 +321,12 @@
       : modelsLoading ? "Loading models…" : modelsError ? "Models unavailable" : "Choose model";
     trigger.querySelector("span").textContent = (target === "agent" ? "Hermes · " : target === "builder" ? "Builder · " : "") + (engineSwitching ? "Switching…" : name + (engineLoading ? " · loading…" : ""));
     trigger.disabled = working;
-    trigger.title = `${modelEngine === "strata" ? "Strata" : "Ollama"} · ${selectedModel || modelsError || "Choose model"}`;
+    trigger.title = `${modelEngine === "strata" ? "Strata" : "No engine"} · ${selectedModel || modelsError || "Choose model"}`;
     trigger.setAttribute("aria-label", `Choose model: ${target === "agent" ? "Hermes agent, " : ""}${selectedModel || name}`);
     if (trigger.disabled) toggleModels(false);
     $("chat-model-refresh").disabled = modelsLoading || working;
-    $("chat-model-label").textContent = modelEngine === "strata" ? "Strata" : "Installed Ollama models";
-    $("chat-model-status").textContent = (gpuNote && !selectedModel ? (modelsError || gpuNote) : modelsError) || (engineLoading ? "Loading the model — Send becomes available when it is ready." : modelEngine === "strata" ? "Switch to Ollama under Manage" : "");
+    $("chat-model-label").textContent = "Strata";
+    $("chat-model-status").textContent = (gpuNote && !selectedModel ? (modelsError || gpuNote) : modelsError) || (engineLoading ? "Loading the model — Send becomes available when it is ready." : "");
     const send = $("send-btn");
     if (send) send.disabled = working || engineLoading || (target === "builder" ? modelEngine !== "strata"
       : target !== "agent" && (modelsLoading || !!modelsError || !selectedModel));
@@ -345,10 +340,6 @@
     if (strataModels.some((m) => m.id === model)) return;
     preferredModel = typeof model === "string" ? model : "";
     store.set("dash.chat-model", preferredModel);
-    if (modelEngine === "ollama") {
-      if (modelList.some((m) => m.id === preferredModel)) { selectedModel = preferredModel; paintModels(); paintTarget(); }
-      else loadModels();
-    }
   };
   function setTarget(t) {
     if (embed === "builder") t = "builder"; else if (embed === "chat" && t === "builder") t = "model";
@@ -397,7 +388,7 @@
       for (let n = 0; n < 15; n++) {
         let s = null;
         try { s = await (await realFetch("/api/stats", {cache: "no-store", signal: tmo(5000)})).json(); } catch (e) { /* try again */ }
-        if (s && s.engine?.active === engine && (!model || s.engine.model === model)) {
+        if (s && (s.engine?.active ?? "off") === engine && (!model || s.engine.model === model)) {
           paint(s); modelsKey = engineKey(s); await loadModels(); return;
         }
         await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -504,13 +495,13 @@
     engineLoading = e?.active === "strata" && (e.state === "loading" || e.state === "error");
     strataModels = s.strata_models || strataModels;
     if (!engBusy) for (const b of $("mg-eng").querySelectorAll("button:not([data-eng=h3])")) {
-      const name = b.dataset.eng === "strata" ? (b.dataset.model.endsWith("q2_0") ? "Strata Q2_0" : "Strata Coder") : "Ollama";
-      const on = !!e && e.active === b.dataset.eng && (!b.dataset.model || e.model === b.dataset.model);
+      const name = b.dataset.eng === "strata" ? (b.dataset.model.endsWith("q2_0") ? "Strata Q2_0" : "Strata Coder") : "Off";
+      const on = !!e && (b.dataset.eng === "off" ? e.active == null : e.active === b.dataset.eng && (!b.dataset.model || e.model === b.dataset.model));
       b.disabled = !e || engineSwitching || (typeof busy !== "undefined" && !!busy)
         || (b.dataset.eng === "strata" && !strataModels.some((m) => m.id === b.dataset.model));
       b.setAttribute("aria-pressed", String(on));
       b.querySelector(".mg-dot").className = "mg-dot" + (on ? (e.state === "loading" || e.state === "error" ? " warn" : " on") : "");
-      b.querySelector(".mg-opt__name").textContent = on ? `${name} · ${ENG[e.state] || e.state}` : name;
+      b.querySelector(".mg-opt__name").textContent = on ? (b.dataset.eng === "off" ? "Off · GPU free" : `${name} · ${ENG[e.state] || e.state}`) : name;
     }
     // H3 is no choice here (a video borrows the GPU by itself): shown, lit and not clickable while it holds the GPU
     const h3 = $("mg-eng").querySelector("[data-eng=h3]"), h3on = !!e && e.active === "h3";

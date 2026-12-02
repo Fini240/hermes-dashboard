@@ -1,7 +1,7 @@
 #!/bin/bash
-# Switch the GPU between Ollama and Strata, or report which one has it.
+# Give the GPU to Strata or free it, or report who has it. (Ollama removed 02.12.2026.)
 #
-#   llm-engine ollama | strata    switch (prints "ok")
+#   llm-engine strata [variant] | off   switch (prints "ok")
 #   llm-engine h3                 lend the GPU to the H3 video server (remembers who had it)
 #   llm-engine restore            give it back to that engine after the videos
 #   llm-engine probe              key=value lines for the dashboard's PROBE
@@ -11,8 +11,6 @@
 set -eu
 STRATA_DIR=${STRATA_DIR:-/home/user/Strata}
 STRATA_CFG=${STRATA_CFG:-$STRATA_DIR/strata-active.json}
-USER_NAME=user   # the account that owns Ollama's user unit
-UID_NUM=1000
 PREV=/run/llm-engine.prev   # who had the GPU before H3 borrowed it
 
 # A video render needs the whole card for minutes; never pull it away mid-render.
@@ -26,13 +24,6 @@ refuse_if_rendering() {
 # An explicit engine choice ends H3's loan.
 end_h3_loan() { systemctl stop h3-awake.service 2>/dev/null || true; rm -f "$PREV"; }
 
-# Ollama runs as that account's user unit (see 10-ollama-gpu), not a system service.
-ollama_ctl() {
-    runuser -u "$USER_NAME" -- env \
-        XDG_RUNTIME_DIR="/run/user/$UID_NUM" \
-        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UID_NUM/bus" \
-        systemctl --user "$@"
-}
 
 strata_cfg() {
     python3 - "$STRATA_CFG" "$1" <<'EOF' 2>/dev/null
@@ -73,16 +64,14 @@ EOF
                 mv -Tf "$STRATA_CFG.next" "$STRATA_CFG"
             fi
         fi
-        ollama_ctl stop ollama.service
         systemctl start strata.service && echo ok
         ;;
-    ollama)
+    off)
         exec 9>/run/llm-engine.lock
         flock -w 90 9
         refuse_if_rendering
         end_h3_loan
-        systemctl stop strata.service
-        ollama_ctl start ollama.service && echo ok
+        systemctl stop strata.service && echo ok
         ;;
     h3)
         exec 9>/run/llm-engine.lock
@@ -91,13 +80,10 @@ EOF
             if [ "$(systemctl is-active strata.service 2>/dev/null)" = active ]; then
                 v=$(basename "$(readlink -f "$STRATA_CFG")" .json); v=${v#strata-}
                 echo "strata $v" > "$PREV"
-            elif [ "$(ollama_ctl is-active ollama.service 2>/dev/null)" = active ]; then
-                echo "ollama" > "$PREV"
             else
                 echo "none" > "$PREV"
             fi
             systemctl stop strata.service
-            ollama_ctl stop ollama.service
             systemctl start h3-awake.service
         fi
         echo ok
@@ -112,7 +98,6 @@ EOF
         flock -u 9
         case "$prev" in
             strata*) set -- $prev; exec "$0" strata ${2:-} ;;
-            ollama)  exec "$0" ollama ;;
             *)       echo ok ;;
         esac
         ;;
@@ -121,9 +106,7 @@ EOF
         echo "engine_h3=$(systemctl is-active h3-awake.service 2>/dev/null || true)"
         h3_rendering && echo "h3_state=rendering"
         s=$(systemctl is-active strata.service 2>/dev/null || true)
-        o=$(ollama_ctl is-active ollama.service 2>/dev/null || true)
         echo "engine_strata=$s"
-        echo "engine_ollama=$o"
         echo "strata_model=$(strata_cfg model)"
         for variant in q2_0 coder-iq1_m; do
             if [ -f "$STRATA_DIR/strata-$variant.json" ] && [ -f "${STRATA_DIR}-data/packs/$variant/index.txt" ]; then
@@ -156,7 +139,7 @@ else:
         fi
         ;;
     *)
-        echo "usage: llm-engine ollama|strata [q2_0|coder-iq1_m]|h3|restore|probe" >&2
+        echo "usage: llm-engine strata [q2_0|coder-iq1_m]|off|h3|restore|probe" >&2
         exit 2
         ;;
 esac

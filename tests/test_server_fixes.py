@@ -201,33 +201,25 @@ class PromptAndJsonTests(unittest.TestCase):
 
 class MetricsTests(unittest.TestCase):
     def snap(self, **kw):
-        s = {"online": True, "engine": {"active": "ollama", "state": "ready"}, "ts": 1.0,
-             "pc": dashboard.pc_stats(PcStatsTests.PROBE, None, None), "gen_rate": 50.0, "gen_age": 2.0,
-             "last_request": {"time": 1.0, "decode_tok_s": 50.0}}
+        s = {"online": True, "engine": {"active": None, "state": "none"}, "ts": 1.0,
+             "pc": dashboard.pc_stats(PcStatsTests.PROBE, None, None), "gen_rate": None, "gen_age": None,
+             "last_request": None}
         s.update(kw)
         return s
 
-    def test_finished_ollama_response_is_not_generating(self):
-        m = dashboard.synth_metrics(self.snap())         # busy 12 %: the response is over
+    def test_no_engine_is_idle_without_requests(self):
+        m = dashboard.synth_metrics(self.snap())
         self.assertEqual(m["live"]["state"], "idle")
-        self.assertEqual(m["requests"], [{"time": 1.0, "decode_tok_s": 50.0}])
+        self.assertEqual(m["requests"], [])
 
     def test_states(self):
-        busy = dict(self.snap()["pc"], busy=90.0)
-        self.assertEqual(dashboard.synth_metrics(self.snap(pc=busy))["live"]["state"], "generating")
+        gen = self.snap(engine={"active": "strata", "state": "generating"}, gen_rate=30.0, gen_age=0.0)
+        self.assertEqual(dashboard.synth_metrics(gen)["live"]["state"], "generating")
         self.assertEqual(dashboard.synth_metrics(self.snap(engine={"active": "h3", "state": "rendering"}))
                          ["live"]["state"], "rendering")
         self.assertEqual(dashboard.synth_metrics(self.snap(engine={"active": "strata", "state": "loading"}))
                          ["live"]["state"], "loading")
         self.assertEqual(dashboard.synth_metrics(self.snap(online=False))["live"]["state"], "asleep")
-
-    def test_last_request_from_journal(self):
-        pc = {"gen_ts": "1000", "gen_rate": "52.83", "gen_ms": "5678.90", "gen_tokens": "300",
-              "prompt_ms": "123.45", "prompt_tokens": "50"}
-        r = dashboard.last_ollama_request(pc, 1010.0)
-        self.assertEqual((r["time"], r["decode_tok_s"], r["output_tokens"], r["prompt_tokens"]), (1000, 52.83, 300, 50))
-        self.assertAlmostEqual(r["duration_s"], 5.80235)
-        self.assertIsNone(dashboard.last_ollama_request(pc, 1000 + 8000))
 
 
 if __name__ == "__main__":

@@ -40,7 +40,7 @@ class BootJobTests(unittest.TestCase):
         st, calls = run_job(["linux", "linux", None, None, "windows"], "windows")
         self.assertEqual(calls, ["windows"])
         self.assertEqual(st["phase"], "done")
-        self.assertIn("log in", st["message"])
+        self.assertEqual(st["message"], "Windows is running")
 
     def test_asleep_wakes_then_switches(self):
         st, calls = run_job([None, None, "linux", "linux", None, "windows"], "windows")
@@ -105,7 +105,7 @@ class RemoteCommandTests(unittest.TestCase):
              patch.object(dashboard, "_win_cmd", lambda ps: ps), \
              patch.object(dashboard, "_ssh_action", lambda t, r, *a: (sent.update(r=r), (True, ""))[1]):
             dashboard.reboot_into("linux")
-            self.assertIn("$want = 'Garuda'", sent["r"])
+            self.assertIn("$want = 'CachyOS'", sent["r"])
             dashboard.reboot_into("windows")
             self.assertIn("$want = '{bootmgr}'", sent["r"])
 

@@ -1,6 +1,8 @@
 # hermes-dashboard
 
-A single-file browser dashboard for a remote Ollama box: live GPU/CPU/RAM/power,
+> **02.12.2026:** Ollama was removed from the PC. Strata is the only engine; the engine switch is now Strata Q2_0 / Strata Coder / Off (`llm-engine strata|off`). Ollama notes below are history.
+
+A single-file browser dashboard for the Strata PC: live GPU/CPU/RAM/power,
 wake-on-LAN, suspend/shutdown, monitor blanking, RGB lighting that can follow the
 machine's own load, and Hermes token accounting. Stdlib-only Python — no pip install, no build step, no JS framework.
 
@@ -85,8 +87,7 @@ instead of drifting across forked copies. See `.env.example` for the annotated l
 |---|---|
 | `HERMES_PC_NAME` | Tab title, header, wake button |
 | `HERMES_PC_HOST` | SSH target for the sysfs probe |
-| `HERMES_OLLAMA` | Ollama base URL (often a *different* address to the SSH host) |
-| `HERMES_GPU_LABEL` | Cosmetic GPU name — Ollama does not report one |
+| `HERMES_GPU_LABEL` | Cosmetic GPU name |
 | `HERMES_PC_MAC` / `HERMES_LAN_PREFIX` | Wake-on-LAN target and subnet |
 | `HERMES_WAKE_RELAY_URL` | LAN-side dashboard to relay wake through when away |
 | `HERMES_SSH_KEY` / `HERMES_KNOWN_HOSTS` | Key paths (no ssh-agent in a container) |
@@ -94,7 +95,7 @@ instead of drifting across forked copies. See `.env.example` for the annotated l
 | `HERMES_STATE_SYNC_SECONDS` | Token sync interval (default 15; 60 s after a failure or with no page open) |
 | `HERMES_ALLOWED_HOSTS` | Extra host names (comma list) the page may be opened under. IP addresses, `localhost`, bare MagicDNS names and `*.ts.net` always work; any other `Host`/`Origin` is refused for writes and control paths (DNS-rebinding / CSRF guard) |
 | `HERMES_H3_URL` / `HERMES_H3_KEY` | h3-engine on the PC for the Video tab; blank = the tab says it is not configured |
-| `HERMES_WIN_EFI_LABEL` / `HERMES_LINUX_EFI_LABEL` | Firmware boot-entry labels for *Boot into* (default `Windows Boot Manager` / `Garuda`; see `efibootmgr`) |
+| `HERMES_WIN_EFI_LABEL` / `HERMES_LINUX_EFI_LABEL` | Firmware boot-entry labels for *Boot into* (default `Windows Boot Manager` / `CachyOS`; see `efibootmgr`) |
 
 ## Studio: video (MiniMax H3) and pictures
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-hermes-dashboard — browser dashboard for a remote Ollama box + Hermes token usage.
+hermes-dashboard — browser dashboard for the Strata PC + Hermes token usage.
 
 Runs a small local server on the Mac. A background thread polls the PC
-(sysfs over Tailscale SSH), Ollama, and ~/.hermes/state.db; the page fetches
+(sysfs over SSH), Strata, and ~/.hermes/state.db; the page fetches
 that cached snapshot, so the browser never waits on SSH.
 
     ./hermes-dashboard-server.py            # then open http://localhost:8765
@@ -39,13 +39,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # means a fix here reaches both instead of drifting across a forked copy.
 HOST = os.environ.get("HERMES_PC_HOST", "192.168.1.50")
 # Display-only: the machine name in the header/title, and the GPU model shown
-# on the GPU card. Ollama reports no GPU name, so this is a label, not a probe.
-PC_NAME = os.environ.get("HERMES_PC_NAME", "ollama-box")
+# on the GPU card. Nothing reports the GPU name, so this is a label, not a probe.
+PC_NAME = os.environ.get("HERMES_PC_NAME", "pc")
 GPU_LABEL = os.environ.get("HERMES_GPU_LABEL", "GPU")
-# Ollama binds the tailnet address only, so it is configured separately from
-# the SSH host — on zimaos SSH goes over the LAN while Ollama goes over the
-# tailnet, and those are two different addresses for the same machine.
-OLLAMA = os.environ.get("HERMES_OLLAMA", "http://%s:11434" % HOST)
 STATE_DB = os.path.expanduser(os.environ.get("HERMES_STATE_DB", "~/.hermes/state.db"))
 # Strata (the alternative engine, see pc-setup/llm-engine). Its /metrics feeds
 # the model-state card while it holds the GPU. Empty URL = not set up.
@@ -183,39 +179,12 @@ echo "mon_off=$_mon_off"
 echo "rgb=$(cat /var/lib/hermes-rgb/state 2>/dev/null)"
 [ -x /usr/local/bin/rgb-apply ] && echo "rgb_avail=1" || echo "rgb_avail=0"
 echo "rgb_auto=$(systemctl is-active rgb-auto 2>/dev/null)"
-# Which engine holds the GPU, Ollama, Strata or H3 (and Strata's live state).
+# Which engine holds the GPU, Strata or H3 (and Strata's live state).
 # llm-engine lives on the PC (pc-setup/), so service names, Strata's address
 # and its API key stay there; absent, the engine card simply does not render.
 _eng=
 [ -x /usr/local/bin/llm-engine ] && _eng=$(/usr/local/bin/llm-engine probe 2>/dev/null)
 [ -n "$_eng" ] && printf '%s\n' "$_eng"
-# True generation speed straight from Ollama's own llama-server timings, which
-# it logs to the system journal (identifier "ollama"): the real tok/s of the
-# last completed response for ANY client. Only read while Ollama has the GPU
-# (or on a box without llm-engine, where Ollama is all there is), and only the
-# last two hours, so the scan stays cheap. awk keeps the last "eval time" line
-# and the "prompt eval time" line that came just before it (same request), and
-# only key=value lines cross SSH. (journalctl --grep reorders results under -n
-# on some versions, so the filtering happens here instead.)
-case "$_eng" in
-  ""|*engine_ollama=active*|*engine_ollama=activating*)
-    journalctl -t ollama -o short-unix --no-pager --since "-2h" -n 3000 2>/dev/null | awk '
-      /prompt eval time =/ { p = $0; next }
-      / eval time =/ { g = $0; gp = p }
-      function two(line, re, pre,   s, b) {
-        if (!match(line, re)) return
-        s = substr(line, RSTART, RLENGTH); gsub(/[^0-9. ]/, " ", s); split(s, b, " ")
-        print pre "_ms=" b[1]; print pre "_tokens=" b[2]
-      }
-      END {
-        if (g == "") exit
-        ts = g; sub(/[ .].*/, "", ts); print "gen_ts=" ts
-        if (match(g, /[0-9.]+ tokens per second/)) { r = substr(g, RSTART, RLENGTH); sub(/ .*/, "", r); print "gen_rate=" r }
-        two(g, "eval time = *[0-9.]+ ms / *[0-9]+ tokens", "gen")
-        if (gp != "") two(gp, "eval time = *[0-9.]+ ms / *[0-9]+ tokens", "prompt")
-      }'
-    ;;
-esac
 """
 
 # The same box may be booted into Windows. Windows needs a completely different
@@ -264,22 +233,6 @@ $p = Get-CimInstance Win32_Processor | Select-Object -First 1
 if($pf -and $p.MaxClockSpeed){ "cpu_freq=$([int64]($p.MaxClockSpeed * $pf.CookedValue / 100 * 1000))" }
 "uptime=$([int]((Get-Date) - $os.LastBootUpTime).TotalSeconds)"
 # No load: Windows has no load average (queue length is not one), so the UI shows "-".
-# Ollama's own llama-server timings, same figure the Linux side reads from journald.
-# gen_ts is when the log was last written, i.e. when that response finished.
-$best=$null
-Get-ChildItem "$env:LOCALAPPDATA\Ollama\server*.log" -EA 0 | Sort-Object LastWriteTime -Descending | ForEach-Object {
-  if(-not $best){
-    $f = $_
-    $l = Get-Content $f.FullName -Tail 3000 -EA 0 |
-         Where-Object { $_ -match 'eval time =' -and $_ -notmatch 'prompt eval time' } | Select-Object -Last 1
-    if($l -and $l -match '([0-9.]+) tokens per second'){
-      $best = $matches[1]
-      "gen_rate=$best"
-      "gen_ts=$(([DateTimeOffset]$f.LastWriteTimeUtc).ToUnixTimeSeconds())"
-      if($l -match 'eval time =\s*([0-9.]+) ms /\s*([0-9]+) tokens'){ "gen_ms=$($matches[1])"; "gen_tokens=$($matches[2])" }
-    }
-  }
-}
 """
 
 
@@ -497,7 +450,7 @@ def rgb_auto_action(on):
                         "automatic lighting off — the colour stays where it is"), 30)
 
 
-ENGINES = ("ollama", "strata")
+ENGINES = ("off", "strata")   # Ollama removed 02.12.2026; "off" frees the GPU
 STRATA_MODELS = {
     "qwen3.8-flash-next-q2_0": {"variant": "q2_0", "label": "Strata Q2_0", "probe": "strata_installed_q2_0"},
     "qwen3.8-flash-next-coder-iq1_m": {"variant": "coder-iq1_m", "label": "Strata Coder IQ1_M", "probe": "strata_installed_coder_iq1_m"},
@@ -510,9 +463,9 @@ def strata_models(pc):
 
 
 def engine_action(engine, model=""):
-    """Hand the GPU to Ollama or to Strata.
+    """Start Strata on the GPU, or switch it off ("off") to free the card.
 
-    Both need the whole card, so exactly one runs. `llm-engine` on the PC does
+    Strata needs the whole card. `llm-engine` on the PC does
     the switch (stop one, start the other); the dashboard only names the target.
     Starting Strata returns at once, but the model then takes ~80 s to load —
     the probe reports that as "loading", so the card says so honestly.
@@ -526,7 +479,7 @@ def engine_action(engine, model=""):
     return _ssh_action("root@" + HOST,
                        "/usr/local/bin/llm-engine " + engine + (" " + STRATA_MODELS[model]["variant"] if model else ""),
                        "ok", ("Strata is loading — about 80 s until it answers"
-                              if engine == "strata" else "Ollama has the GPU again"), 90)
+                              if engine == "strata" else "Strata stopped — the GPU is free"), 90)
 
 
 def power_action(action):
@@ -557,7 +510,7 @@ def power_action(action):
         # A suspend with Strata loaded does not resume (the PC hangs and needs a
         # power cycle); strata-awake blocks it anyway. Say why instead of failing.
         return False, ("Strata is running, and the PC cannot sleep with it loaded. "
-                       "Switch to Ollama first, then Suspend.")
+                       "Switch the engine off first, then Suspend.")
     else:
         cmd = "systemctl suspend" if action == "suspend" else "systemctl poweroff"
         target = "root@" + HOST
@@ -578,7 +531,7 @@ def power_action(action):
 # Linux sets it with efibootmgr -n, Windows with bcdedit {fwbootmgr} bootsequence.
 OS_CHOICES = ("linux", "windows")
 WIN_EFI_LABEL = os.environ.get("HERMES_WIN_EFI_LABEL", "Windows Boot Manager")
-LINUX_EFI_LABEL = os.environ.get("HERMES_LINUX_EFI_LABEL", "Garuda")
+LINUX_EFI_LABEL = os.environ.get("HERMES_LINUX_EFI_LABEL", "CachyOS")
 BOOT_WAKE_S = 180      # from the magic packet until either OS answers ssh
 BOOT_SWITCH_S = 300    # from the restart until the chosen OS answers ssh
 
@@ -678,8 +631,7 @@ def _boot_job(target):
             return _boot_set("failed", "could not restart: " + msg)
         if _boot_wait(lambda o: o == target, BOOT_SWITCH_S) is None:
             return _boot_set("failed", "%s did not answer within %d s of the restart" % (name, BOOT_SWITCH_S))
-        _boot_set("done", "%s is running" % name + (
-            " (Ollama starts once you log in)" if target == "windows" else ""))
+        _boot_set("done", "%s is running" % name)
     except Exception as e:              # never leave the job stuck at "running"
         traceback.print_exc(file=sys.stderr)
         _boot_set("failed", ("boot switch crashed: %s" % e)[:160])
@@ -830,14 +782,6 @@ def probe_pc():
         if unreachable:
             break
     return None
-
-
-def probe_ollama():
-    try:
-        with urllib.request.urlopen(OLLAMA + "/api/ps", timeout=6) as r:
-            return json.load(r).get("models", [])
-    except Exception:
-        return None
 
 
 def probe_tokens():
@@ -1098,48 +1042,23 @@ def pc_stats(pc, cpu_watts, cpu_pct):
     return p
 
 
-def last_ollama_request(pc, now):
-    """The last completed Ollama response as one Strata-style request row, or None.
-
-    llama-server logs prompt and generation timings when a response ends, so
-    this is all the page can know about it: no finish reason, no cache reuse.
-    """
-    gts, rate = _num(pc, "gen_ts"), _num(pc, "gen_rate")
-    if not gts or not rate or rate <= 0 or now - gts > 7200:
-        return None
-    gms, pms = _num(pc, "gen_ms"), _num(pc, "prompt_ms")
-    return {"time": gts, "decode_tok_s": rate, "output_tokens": _num(pc, "gen_tokens"),
-            "prompt_tokens": _num(pc, "prompt_tokens"), "prompt_ms": pms, "reused": None,
-            "duration_s": ((gms or 0) + (pms or 0)) / 1000 if gms is not None else None,
-            "finish": None, "hit_rate": None}
-
-
 def poll_once(st, t0):
     """One poller cycle: probe everything and return the new snapshot.
 
     st carries what must survive between cycles (the CPU counter samples).
-    The PC probe is the slow one, so Ollama and the agent check run beside it.
+    The PC probe is the slow one, so the agent check runs beside it.
     """
-    f_oll = _pool.submit(probe_ollama)
     f_agent = _pool.submit(probe_agent)
     pc = probe_pc()
     tok = probe_tokens()
-    oll, agent = f_oll.result(), f_agent.result()
+    agent = f_agent.result()
 
     cpu_watts, cpu_pct, st["cpu"] = cpu_deltas(st.get("cpu"), pc, t0, 3 * st.get("interval", POLL_SECONDS))
 
-    # True generation rate from Ollama's llama-server timings (via probe_pc).
-    # gen_ts is when the last response finished, so gen_age tells the page how
-    # fresh it is. A rate older than an hour is dropped: the box has been idle
-    # and "last response 3h ago" is just noise.
-    gen_rate = gen_age = None
-    gr, gts = _num(pc, "gen_rate"), _num(pc, "gen_ts")
-    if gr and gts and gr > 0 and (t0 - gts) < 3600:
-        gen_rate, gen_age = gr, max(0.0, t0 - gts)
+    gen_rate = gen_age = gts = None
 
     # Which engine has the GPU. "loading" while Strata reads its weights.
-    # Strata logs nothing to the journal, so while it generates its own
-    # live rate stands in for the Ollama journal figure above.
+    # While Strata generates, its own live rate is the figure shown.
     engine = None
     if pc and pc.get("engine_avail") == "1":
         if pc.get("engine_strata") in ("active", "activating"):
@@ -1149,8 +1068,6 @@ def poll_once(st, t0):
             tps = _num(pc, "strata_tok_s")
             if engine["state"] == "generating" and tps and tps > 0:
                 gen_rate, gen_age = tps, 0.0
-        elif pc.get("engine_ollama") in ("active", "activating"):
-            engine = {"active": "ollama", "state": "ready" if pc["engine_ollama"] == "active" else "loading"}
         elif pc.get("engine_h3") in ("active", "activating"):
             # the H3 video server borrowed the GPU; it hands it back by itself after the videos
             engine = {"active": "h3", "state": "rendering" if pc.get("h3_state") == "rendering" else "ready"}
@@ -1165,7 +1082,7 @@ def poll_once(st, t0):
         monitors = "mixed" if m_on and m_off else "on" if m_on else "off" if m_off else None
 
     snap = {"ok": True, "stale": False, "ts": t0,
-            "online": pc is not None or oll is not None,
+            "online": pc is not None,
             "monitors": monitors,
             "engine": engine,
             "strata_models": strata_models(pc),
@@ -1173,6 +1090,8 @@ def poll_once(st, t0):
             # Strata's own page, linked from the header while it runs.
             # The key is deliberately not passed to the browser.
             "strata_url": STRATA_URL or None,
+            # Studio tab only when the H3 video engine is configured (removed from the PC 02.12.2026).
+            "video": bool(H3_URL),
             # Lighting preset, or None when it cannot be known: PC down,
             # booted into Windows, or OpenRGB not set up on it.
             "rgb": ((pc.get("rgb") or None)
@@ -1183,8 +1102,7 @@ def poll_once(st, t0):
             "host_stats": pc is not None,
             "gen_rate": gen_rate, "gen_age": gen_age,
             "gen_ts": gts if gen_rate is not None and gts else None,
-            # The last finished Ollama response, for the Monitor's request table.
-            "last_request": last_ollama_request(pc, t0) if pc else None,
+            "last_request": None,
             "home": on_home_lan(), "relay": RELAY_HOST,
             # The poller's current cadence: POLL_SECONDS, or IDLE_POLL_SECONDS
             # while nobody watches.
@@ -1202,14 +1120,6 @@ def poll_once(st, t0):
 
     if pc:
         snap["pc"] = pc_stats(pc, cpu_watts, cpu_pct)
-    if oll is not None:
-        snap["ollama"] = [{
-            "name": m["name"], "vram": m.get("size_vram", 0),
-            "ctx": m.get("context_length", 0),
-            "params": m.get("details", {}).get("parameter_size", "?"),
-            "quant": m.get("details", {}).get("quantization_level", "?"),
-            "expires": m.get("expires_at"),
-        } for m in oll]
     if tok:
         c, ti, to, cr, cw, rz, ns = tok["tot"]
         snap["tokens"] = {
@@ -1245,17 +1155,11 @@ def poll_once(st, t0):
 def live_tok_s(s):
     """The decode rate to show as "now", or None when nothing is generating.
 
-    Strata's own live rate while it generates. For Ollama the journal only has
-    the rate of a response that already finished, so it counts as "now" only
-    when it is seconds old AND the GPU is still busy (a follow-up running).
+    Strata's own live rate while it generates.
     """
     e = s.get("engine") or {}
     if e.get("active") == "strata":
         return s.get("gen_rate") if e.get("state") == "generating" else None
-    busy = (s.get("pc") or {}).get("busy")
-    age = s.get("gen_age")
-    if s.get("gen_rate") and age is not None and age < 5 and busy is not None and busy > 40:
-        return s["gen_rate"]
     return None
 
 
@@ -1293,7 +1197,7 @@ def poller():
 # a Manage tab (ui/web/manage.js). This server answers the relative paths that
 # page calls — health, metrics, v1/chat/completions, ... — by forwarding them to
 # Strata while it holds the GPU, and by filling them from this dashboard's own
-# probe otherwise. So the one page keeps working when Strata is off, under Ollama,
+# probe otherwise. So the one page keeps working when Strata is off,
 # and when the PC sleeps (Manage → Wake), which Strata's page on the PC cannot.
 UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui")
 UI_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -1340,7 +1244,7 @@ ALLOWED_HOSTS = {h.strip().lower() for h in os.environ.get("HERMES_ALLOWED_HOSTS
 MAX_BODY = 64 * 1024 * 1024
 
 # h3-engine ("Video" tab): MiniMax H3 text/image-to-video on the PC. It borrows the GPU from
-# Strata/Ollama per video and gives it back by itself. Key added here, never sent to the browser.
+# Strata per video and gives it back by itself. Key added here, never sent to the browser.
 H3_URL = os.environ.get("HERMES_H3_URL", "").rstrip("/")
 H3_KEY = os.environ.get("HERMES_H3_KEY", "")
 
@@ -1352,11 +1256,8 @@ BUILDER_KEY = os.environ.get("HERMES_BUILDER_KEY", "")
 # The Hermes agent's OpenAI-compatible API server (gateway platform api_server).
 AGENT_URL = os.environ.get("HERMES_AGENT_URL", "").rstrip("/")
 AGENT_KEY = os.environ.get("HERMES_AGENT_KEY", "")
-# Hermes provider names for the PC's two engines (see ~/.hermes/config.yaml).
+# Hermes provider name for the PC's engine (see ~/.hermes/config.yaml).
 AGENT_PROVIDER_STRATA = os.environ.get("HERMES_AGENT_PROVIDER_STRATA", "custom:strata")
-AGENT_PROVIDER_OLLAMA = os.environ.get("HERMES_AGENT_PROVIDER_OLLAMA", "custom:pc-ollama")
-# The Ollama model a chat gets when none is resident.
-OLLAMA_CHAT_MODEL = os.environ.get("HERMES_OLLAMA_CHAT_MODEL", "qwen3.5:9b")
 # Added to plain-model chats that may use Strata's web tools (see _chat).
 RESEARCH_NOTE = ("You can search the web with the search and fetch_content tools. Search, then read only the 2-4 most "
                  "relevant pages. Shops and big sites often block page reads (403/404): then use what the search "
@@ -1602,29 +1503,8 @@ def strata_up(s=None):
     return bool(STRATA_URL) and e.get("active") == "strata" and e.get("state") != "loading"
 
 
-def ollama_model(s):
-    """The resident Ollama model, else the configured default."""
-    m = s.get("ollama") or []
-    return m[0]["name"] if m else OLLAMA_CHAT_MODEL
-
-
-# Ollama's /api/tags, kept for a short while: every Ollama chat checks the
-# chosen model against it, and that list only changes on a pull or a delete.
-_tags_cache = {"at": 0.0, "models": None}
-TAGS_MAX_AGE = 30.0
-
-
-def _ollama_tags(max_age):
-    if _tags_cache["models"] is not None and time.time() - _tags_cache["at"] < max_age:
-        return _tags_cache["models"]
-    with urllib.request.urlopen(OLLAMA + "/api/tags", timeout=6) as r:
-        models = json.load(r).get("models", [])
-    _tags_cache.update(at=time.time(), models=models)
-    return models
-
-
 def installed_models(s, max_age=0.0):
-    """Installed models for the engine holding the GPU, including unloaded Ollama models."""
+    """The models of the engine holding the GPU (Strata only since Ollama was removed)."""
     engine = (s.get("engine") or {}).get("active")
     if not s.get("online"):
         raise ValueError("%s is asleep — wake it under Manage." % PC_NAME)
@@ -1636,15 +1516,7 @@ def installed_models(s, max_age=0.0):
     if engine == "h3":
         raise ValueError("The GPU is making a video (H3). Chat is back a few minutes after the last video, "
                          "or choose an engine under Manage.")
-    if engine != "ollama":
-        raise ValueError("No model engine is ready. Choose one under Manage.")
-    models = _ollama_tags(max_age)
-    data = [{"id": m["name"], "object": "model",
-             "params": (m.get("details") or {}).get("parameter_size"),
-             "size": m.get("size")} for m in models if m.get("name")]
-    data.sort(key=lambda m: m["id"].lower())
-    return {"engine": engine, "default": ollama_model(s), "data": data,
-            "strata_models": s.get("strata_models") or [], "state": (s.get("engine") or {}).get("state")}
+    raise ValueError("No model engine is running. Start Strata under Manage.")
 
 
 def synth_health(s):
@@ -1654,10 +1526,9 @@ def synth_health(s):
     elif e.get("active") == "strata":
         model = "Strata (loading)"
     else:
-        model = ollama_model(s)
-    m = s.get("ollama") or []
+        model = "no engine running"
     return {"status": "ok", "model": model, "images": False, "api_key": False, "loaded": bool(s.get("online")),
-            "max_context": (m[0].get("ctx") if m else 0) or 0, "service": "dashboard"}
+            "max_context": 0, "service": "dashboard"}
 
 
 def hardware(p, tok_s=None):
@@ -1697,19 +1568,16 @@ def live_state(s, tok_s):
 
 
 def synth_metrics(s):
-    """Strata's /metrics shape, filled from this dashboard's probe — for Ollama and loading/asleep."""
+    """Strata's /metrics shape, filled from this dashboard's probe — while Strata is off, loading or asleep."""
     p = s.get("pc") or {}
     gen = live_tok_s(s)
     live = {"state": live_state(s, gen), "engine": (s.get("engine") or {}).get("active"),
             "queued": 0, "tok_s": gen, "phase": None,
             "prompt_tokens": None, "generated": None, "max_tokens": None, "prefill_tok_s_mean": None}
-    m = s.get("ollama") or []
     with _hist_lock:
         hist = {k: list(v) for k, v in _hist.items()}
-    # Ollama keeps no request log of its own; the last finished response (from
-    # its journal timings) is the one row the dashboard can honestly show.
-    reqs = [s["last_request"]] if s.get("last_request") and (s.get("engine") or {}).get("active") != "strata" else []
-    return {"engine": {"model": synth_health(s)["model"], "max_context": (m[0].get("ctx") if m else 0) or 0},
+    reqs = []
+    return {"engine": {"model": synth_health(s)["model"], "max_context": 0},
             "live": live, "requests": reqs, "requests_kept": len(reqs), "totals": {}, "conversation_cache": None,
             "hardware": hardware(p, gen), "history": hist, "time": time.time(), "ts": s.get("ts"),
             "stale": bool(s.get("stale")),
@@ -1970,16 +1838,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(409, "The engine changed. Refresh the model picker and send again.")
         if selected and e.get("active") == "strata" and selected not in ("strata", e.get("model") or "strata"):
             return self._err(409, "A different Strata model is active. Refresh the model picker and send again.")
-        if s.get("online") and e.get("active") == "ollama":
-            selected = selected or body.get("model") or ollama_model(s)
-            try:
-                available = installed_models(s, TAGS_MAX_AGE)
-                if selected not in [m["id"] for m in available["data"]]:
-                    available = installed_models(s)      # pulled a moment ago? ask once more, uncached
-            except Exception:
-                return self._err(503, "Could not read installed Ollama models. Try again when Ollama is ready.")
-            if selected not in [m["id"] for m in available["data"]]:
-                return self._err(400, "That model is not installed. Refresh the model picker and choose an installed model.")
         if (self.headers.get("X-Chat-Target") or "model") == "agent":
             if not AGENT_URL:
                 return self._err(503, "The Hermes agent is not configured on this dashboard (HERMES_AGENT_URL).")
@@ -1992,8 +1850,6 @@ class Handler(BaseHTTPRequestHandler):
             body["model"] = "hermes-agent"
             if s.get("online") and e.get("active") == "strata" and e.get("state") != "loading":
                 body.update(provider=AGENT_PROVIDER_STRATA, model="strata")
-            elif s.get("online") and e.get("active") == "ollama":
-                body.update(provider=AGENT_PROVIDER_OLLAMA, model=selected)
             return self._proxy(AGENT_URL + "/v1/chat/completions", "POST", json.dumps(body).encode(),
                                AGENT_KEY, stream, timeout=900, hermes=True)
         if not s.get("online"):
@@ -2012,10 +1868,7 @@ class Handler(BaseHTTPRequestHandler):
                                STRATA_KEY, stream, timeout=900)
         if e.get("active") == "strata":
             return self._err(503, "Strata is still loading — about 80 s after the switch.")
-        body["model"] = selected or ollama_model(s)
-        if isinstance(body.get("messages"), list):
-            with_system(body, system_note(body["model"] + " (served by Ollama)", False, False))
-        return self._proxy(OLLAMA + "/v1/chat/completions", "POST", json.dumps(body).encode(), "", stream, timeout=900)
+        return self._err(503, "No model engine is running. Start Strata under Manage.")
 
     def _strata_path(self, method, path, query, raw):
         s = _snap()

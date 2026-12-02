@@ -13,10 +13,8 @@ spec.loader.exec_module(dashboard)
 
 class ModelTests(unittest.TestCase):
     def setUp(self):
-        self.state = {"online": True, "engine": {"active": "ollama", "state": "ready"},
-                      "ollama": [{"name": "resident:9b"}]}
-        self.catalog = {"engine": "ollama", "default": "resident:9b",
-                        "data": [{"id": "resident:9b"}, {"id": "unloaded:8b"}]}
+        # Ollama was removed (02.12.2026): Strata is the only engine, "off" frees the GPU.
+        self.state = {"online": True, "engine": {"active": None, "state": "none"}}
         self.handler = object.__new__(dashboard.Handler)
         self.handler.headers = {}
         self.proxied = []
@@ -24,59 +22,41 @@ class ModelTests(unittest.TestCase):
         self.handler._proxy = lambda *a, **kw: self.proxied.append((a, kw))
         self.handler._err = lambda *a: self.errors.append(a)
 
-    def send(self, model="resident:9b"):
-        with patch.object(dashboard, "_snap", return_value=self.state), \
-             patch.object(dashboard, "installed_models", return_value=self.catalog):
+    def send(self, model=""):
+        with patch.object(dashboard, "_snap", return_value=self.state):
             self.handler._chat(json.dumps({"model": model, "messages": [], "stream": True}).encode())
 
-    def test_unloaded_selection_reaches_ollama(self):
-        self.handler.headers = {"X-Chat-Model": "unloaded:8b", "X-Chat-Engine": "ollama"}
-        self.send()
-        args, kwargs = self.proxied[0]
-        self.assertEqual(args[0], dashboard.OLLAMA + "/v1/chat/completions")
-        self.assertEqual(json.loads(args[2])["model"], "unloaded:8b")
-        self.assertTrue(args[4])
-
-    def test_standard_api_body_selection(self):
-        self.send("unloaded:8b")
-        self.assertEqual(json.loads(self.proxied[0][0][2])["model"], "unloaded:8b")
-
-    def test_unknown_model_never_reaches_upstream(self):
-        self.send("not-installed:99b")
-        self.assertEqual(self.errors[0][0], 400)
+    def test_no_engine_never_reaches_upstream(self):
+        self.send("anything")
+        self.assertEqual(self.errors[0][0], 503)
         self.assertFalse(self.proxied)
 
+    def test_no_engine_has_no_model_catalog(self):
+        with self.assertRaises(ValueError):
+            dashboard.installed_models(self.state)
+
     def test_engine_change_does_not_silently_use_another_model(self):
-        self.state["engine"] = {"active": "strata", "state": "ready"}
-        self.handler.headers = {"X-Chat-Model": "unloaded:8b", "X-Chat-Engine": "ollama"}
+        self.handler.headers = {"X-Chat-Model": "qwen3.8-flash-next-q2_0", "X-Chat-Engine": "strata"}
         self.send()
         self.assertEqual(self.errors[0][0], 409)
         self.assertFalse(self.proxied)
 
-    def test_agent_uses_selected_ollama_model(self):
-        self.handler.headers = {"X-Chat-Target": "agent", "X-Chat-Model": "unloaded:8b"}
+    def test_agent_uses_strata_when_it_runs(self):
+        self.state["engine"] = {"active": "strata", "state": "idle", "model": "qwen3.8-flash-next-q2_0"}
+        self.handler.headers = {"X-Chat-Target": "agent"}
         with patch.object(dashboard, "AGENT_URL", "http://agent"):
             self.send()
         body = json.loads(self.proxied[0][0][2])
-        self.assertEqual(body["model"], "unloaded:8b")
-        self.assertEqual(body["provider"], dashboard.AGENT_PROVIDER_OLLAMA)
+        self.assertEqual((body["model"], body["provider"]), ("strata", dashboard.AGENT_PROVIDER_STRATA))
 
     def test_asleep_agent_keeps_its_default(self):
         self.state["online"] = False
-        self.handler.headers = {"X-Chat-Target": "agent", "X-Chat-Model": "unloaded:8b", "X-Chat-Engine": "ollama"}
+        self.handler.headers = {"X-Chat-Target": "agent"}
         with patch.object(dashboard, "AGENT_URL", "http://agent"):
             self.send()
         body = json.loads(self.proxied[0][0][2])
         self.assertEqual(body["model"], "hermes-agent")
         self.assertNotIn("provider", body)
-
-    def test_discovery_reads_installed_not_resident_models(self):
-        import io
-        response = io.BytesIO(json.dumps({"models": [{"name": "unloaded:8b"}, {"name": "resident:9b"}]}).encode())
-        with patch.object(dashboard.urllib.request, "urlopen", return_value=response) as fetch:
-            result = dashboard.installed_models(self.state)
-        self.assertEqual(fetch.call_args.args[0], dashboard.OLLAMA + "/api/tags")
-        self.assertEqual([m["id"] for m in result["data"]], ["resident:9b", "unloaded:8b"])
 
     def test_shared_history_keeps_selection(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(dashboard, "CHATS_DIR", directory):
@@ -125,8 +105,11 @@ class ModelTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0][-1], "/usr/local/bin/llm-engine strata q2_0")
             run.reset_mock()
             self.assertFalse(dashboard.engine_action("strata", "not-installed")[0])
-            self.assertFalse(dashboard.engine_action("ollama", "qwen3.8-flash-next-q2_0")[0])
+            self.assertFalse(dashboard.engine_action("ollama")[0])
+            self.assertFalse(dashboard.engine_action("off", "qwen3.8-flash-next-q2_0")[0])
             run.assert_not_called()
+            self.assertTrue(dashboard.engine_action("off")[0])
+            self.assertEqual(run.call_args.args[0][-1], "/usr/local/bin/llm-engine off")
 
 
 if __name__ == "__main__":

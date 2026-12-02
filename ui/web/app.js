@@ -265,13 +265,13 @@ document.addEventListener("visibilitychange", () => {
 });
 
 const asleepMsg = (e) => !!e && e.status === 503 && /asleep/i.test(e.message || "");
-// the engine's name for people: "Strata Q2_0" (its label from /api/stats), "Ollama"
+// the engine's name for people: "Strata Q2_0" (its label from /api/stats)
 function engineName(e) {
-  if (!e || e.active !== "strata") return "Ollama";
+  if (!e || e.active !== "strata") return "No engine";
   const m = ((stats && stats.strata_models) || []).find((x) => x.id === e.model);
   return m && m.label ? m.label.replace(/ IQ\w+$/, "") : "Strata";
 }
-const llmRunning = (e) => !!e && (e.active === "strata" || e.active === "ollama");
+const llmRunning = (e) => !!e && e.active === "strata";
 // the running H3 job from the Studio's list (video.js), for its progress
 const videoJob = () => (window.dashVideo ? window.dashVideo.running() : null);
 const VIDEO_ACT = {label: "Open Studio", tab: "video"};
@@ -298,15 +298,15 @@ function pcState() {
             detail: "chat waits until it gives the GPU back", act: {label: "Give GPU back", tab: "manage", card: "mg-eng-card"}};
   }
   if (live.state === "loading" || (llmRunning(e) && e.state === "loading"))
-    return {kind: "loading", state: "busy", text: `${e.active === "ollama" ? "Ollama" : "Strata"} · loading`, short: "Loading",
-            label: `Loading ${engineName(e)}…`, detail: e.active === "ollama" ? "" : "usually 1–3 minutes"};
+    return {kind: "loading", state: "busy", text: "Strata · loading", short: "Loading",
+            label: `Loading ${engineName(e)}…`, detail: "usually 1–3 minutes"};
   if (!lastMetrics) {
     if (!stats && metricsFailures < 3) return {kind: "connecting", state: "idle", text: "Connecting…", short: "…", label: "Connecting…"};
     if (metricsFailures >= 3 || !stats)
       return {kind: "offline", state: "error", text: "Server not reachable", short: "Offline", label: "No data from the server",
               detail: metricsErr ? metricsErr.message : ""};
   }
-  const name = engineName(e), who = e.active === "strata" ? "Strata" : e.active === "ollama" ? "Ollama" : "Model";
+  const name = engineName(e), who = e.active === "strata" ? "Strata" : "Model";
   if (e.active === "strata" && e.state === "error")
     return {kind: "error", state: "error", text: "Strata · not answering", short: "Error", label: `${name} is not answering`,
             act: {label: "Model engine", tab: "manage", card: "mg-eng-card"}};
@@ -332,10 +332,6 @@ function pcState() {
   }
   const last = ((lastMetrics && lastMetrics.requests) || [])[0];
   const lastText = last && last.decode_tok_s ? `last answer ${fmt(last.output_tokens)} tokens at ${fmt(last.decode_tok_s, 1)} t/s` : "";
-  if (e.active === "ollama") {
-    const model = (window.dashGetModel && window.dashGetModel()) || health.model;
-    return {kind: "ready", state: "ready", text: "Ollama · idle", short: "Idle", label: `Ollama ready · ${model}`, detail: lastText};
-  }
   return {kind: "ready", state: "ready", text: `${who} · idle`, short: "Idle", label: `${name} ready`, detail: lastText};
 }
 // /api/stats older than 15 s (or the server says its poller failed): the numbers may not be current
@@ -589,7 +585,7 @@ function projectionText(c) {
 }
 let aboutKey = "";        // About is rebuilt only when what it shows changes (or the tab opens)
 function renderAbout(eng, hw, st) {
-  // with H3 or no engine on the GPU, /metrics still names Ollama's default model: say nothing is loaded instead
+  // with H3 or no engine on the GPU, /metrics names no model: say nothing is loaded instead
   const e = stats && stats.engine, on = !stats || llmRunning(e);
   if (!on) eng = {};
   const key = JSON.stringify([eng, on, e && e.active, hw.gpu_mem_total, hw.ram_total, st]);
@@ -599,7 +595,7 @@ function renderAbout(eng, hw, st) {
   facts($("facts-engine"), [
     ["Model", on ? (e && e.active === "strata" ? `${engineName(e)} (${eng.model || e.model})` : eng.model)
               : e && e.active === "h3" ? "nothing loaded — the video engine holds the GPU" : "nothing loaded"],
-    ["Engine", on && e ? (e.active === "strata" ? "Strata" : "Ollama") + (eng.version ? ` v${eng.version}` : "") : eng.version ? `v${eng.version}` : null],
+    ["Engine", on && e ? (e.active === "strata" ? "Strata" : e.active) + (eng.version ? ` v${eng.version}` : "") : eng.version ? `v${eng.version}` : null],
     ["Context", eng.max_context ? `${fmt(eng.max_context)} tokens` : null],
     ["KV cache", kv ? `${kv}${eng.kv_resident ? `, streamed: ${fmt(eng.kv_resident)} positions per layer in VRAM, the rest in RAM` : ", all in VRAM"}` : null],
     ["Experts in VRAM", eng.expert_slots ? `${fmt(eng.expert_slots)} (${gb((eng.expert_cache_mib || 0) * 1048576)} GB)` : null],
@@ -664,7 +660,7 @@ function renderMcp() {
 // A few documented keys of the run config (strata-<model>.json), for every client, from the next start on.  The
 // server lists them, checks every value and keeps every other key of the file as it is.
 let cfgKeys = [];
-// only Strata has a run config: with Ollama, H3 or a sleeping PC the request would just 404
+// only Strata has a run config: with no engine, H3 or a sleeping PC the request would just 404
 const strataUp = () => !!stats && stats.online !== false && stats.engine && stats.engine.active === "strata" && stats.engine.state !== "loading";
 async function loadConfig() {
   if (!strataUp()) { $("cfg-card").hidden = true; return; }
@@ -1324,6 +1320,7 @@ window.dash = {
   paintEmpty, goTo, TEMP_BANDS,
   setStats(s) {
     stats = s; statsAt = s ? Date.now() : statsAt;
+    if (s && s.video === false) { $("tab-btn-video").hidden = true; if (tab === "video") goTo("chat"); }
     updatePill();
     if (tab === "monitor" && !lastMetrics) render(null);     // the status bar follows the pill
     // H3 renders but the Studio has no running job yet (started elsewhere, e.g. by Hermes): let it look

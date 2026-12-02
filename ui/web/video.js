@@ -1,5 +1,5 @@
 // The Video tab: MiniMax H3 (picture + sound) on the PC through h3-engine. The dashboard server proxies
-// /api/video/* and adds the key. A video borrows the GPU from Strata/Ollama; h3-engine gives it back by
+// /api/video/* and adds the key. A video borrows the GPU from Strata; h3-engine gives it back by
 // itself a few minutes after the last one. Clips stay on the PC (newest first); this page only lists them.
 (() => {
   "use strict";
