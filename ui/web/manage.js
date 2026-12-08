@@ -624,12 +624,22 @@
     }
     const pw = cardEl("power"); if (pw) { const l = pw.querySelector(".st-metric__label"); if (l) l.lastChild.textContent = "GPU power"; }
   }
+  // While no model is running, Speed has nothing to say, so Network takes its place (its slot in the GPU row);
+  // as soon as a model runs, Speed is back and Network returns to System. Only when both cards are ticked.
+  const speedIdle = () => { const c = cardEl("speed"); return !!c && c.classList.contains("speed-off"); };
+  const netSwapped = () => speedIdle() && !layout.hidden.includes("speed") && !layout.hidden.includes("net");
   function applyLayout() {
-    layout.order.forEach((k, i) => { const c = cardEl(k); if (c) { c.style.order = i; c.classList.toggle("dash-off", layout.hidden.includes(k)); } });
+    const swap = netSwapped();
+    const off = (k) => layout.hidden.includes(k) || (swap && k === "speed");
+    const groupOf = (k) => (swap && k === "net" ? GROUP.speed : GROUP[k]);
+    layout.order.forEach((k, i) => { const c = cardEl(k); if (c) { c.style.order = i; c.classList.toggle("dash-off", off(k)); } });
+    const net = cardEl("net"), home = $(`metrics-${groupOf("net")}`);
+    if (net && home && net.parentElement !== home) home.appendChild(net);
+    if (net && swap) net.style.order = layout.order.indexOf("speed");
     // a heading whose cards are all hidden goes with them
     for (const g of Object.keys(GROUPS)) {
       const el = $(`mgroup-${g}`);
-      if (el) el.classList.toggle("dash-off", layout.order.every((k) => GROUP[k] !== g || layout.hidden.includes(k)));
+      if (el) el.classList.toggle("dash-off", layout.order.every((k) => groupOf(k) !== g || off(k)));
     }
     for (const [k, [, sel]] of Object.entries(SECTIONS)) { const el = document.querySelector(sel); if (el) el.classList.toggle("dash-off", !layout.sections[k]); }
     const row = document.querySelector(".monitor-row");
@@ -841,6 +851,13 @@ body.dash-drag-active,body.dash-drag-active *{cursor:grabbing!important}
   window.addEventListener("dash:metrics", () => paintExtra());
   document.addEventListener("DOMContentLoaded", () => {
     build(); buildLayoutCard(); buildExtraCards(); applyLayout();
+    // app.js marks Speed idle (speed-off) on every /metrics answer; re-place the cards only when that flips
+    const sp = cardEl("speed");
+    if (sp && window.MutationObserver) {
+      let was = speedIdle();
+      new MutationObserver(() => { const now = speedIdle(); if (now !== was) { was = now; applyLayout(); } })
+        .observe(sp, {attributes: true, attributeFilter: ["class"]});
+    }
     sortable($("metrics"), ".metric-card", (it) => it.querySelector(".st-metric__value").id.slice(3), () => paintLayoutCard());
     sortable($("mg-cards"), ".mg-item", (it) => it.querySelector("input").dataset.k, () => {});
     buildComposerSwitch(); paintTarget(); poll();
