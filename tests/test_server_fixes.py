@@ -216,6 +216,14 @@ class BenchParseTests(unittest.TestCase):
         self.assertTrue(d["compare"]["done"])
         self.assertFalse(dashboard.bench_parse("---\n===\n---\n")["compare"]["done"])
 
+    def test_steps(self):
+        out = "\n".join(["---", "===", "---", "@@@", "z-image/step_001.png|5", "z-image/final.png|9", "../x/step_001.png|1",
+                          "---", '{"model": "z-image", "steps": 8}', "steps_done=1"])
+        st = dashboard.bench_parse(out)["steps"]
+        self.assertEqual([(i["model"], i["name"]) for i in st["images"]], [("z-image", "final.png"), ("z-image", "step_001.png")])
+        self.assertEqual(st["results"], [{"model": "z-image", "steps": 8}])
+        self.assertTrue(st["done"])
+
     def test_picture_names(self):
         self.assertIsNone(dashboard.bench_image("../x.png", "1", True))
         self.assertIsNone(dashboard.bench_image("a.png", "1", True, ""))       # that folder is not set up

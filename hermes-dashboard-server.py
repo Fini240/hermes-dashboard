@@ -1080,6 +1080,7 @@ BENCH_DIR = os.environ.get("HERMES_BENCH_DIR", "")
 BENCH_CACHE = os.environ.get("HERMES_BENCH_CACHE",
                              "/data/bench-cache" if os.path.isdir("/data") else os.path.expanduser("~/.hermes-dashboard/bench-cache"))
 _BENCH_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.png$")
+_STEP_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$")
 _bench_list = {"at": 0.0, "data": None}
 _bench_lock = threading.Lock()
 
@@ -1089,15 +1090,37 @@ def bench_parse(out):
     '===', its pictures, '---', compare.jsonl, and a last line 'compare_done=0|1'."""
     imgs, results, part = [], [], 0
     cimgs, cres, cdone = [], [], False
+    simgs, sres, sdone = [], [], False
     for line in out.splitlines():
         if line == "===":
             part = 2
             continue
+        if line == "@@@":
+            part = 4
+            continue
         if line == "---":
-            part = 3 if part >= 2 else 1
+            part = {0: 1, 2: 3, 4: 5}.get(part, part)
             continue
         if line.startswith("compare_done="):
             cdone = line.endswith("1")
+            continue
+        if line.startswith("steps_done="):
+            sdone = line.endswith("1")
+            continue
+        if part == 4:                       # steps/<model>/<file>.png|mtime
+            n, _, rest = line.partition("|")
+            t = rest.partition("|")[0]
+            mdl, _, fn = n.partition("/")
+            if _STEP_MODEL.match(mdl) and _BENCH_NAME.match(fn) and t.isdigit():
+                simgs.append({"model": mdl, "name": fn, "mtime": int(t)})
+            continue
+        if part == 5:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(r, dict):
+                sres.append(r)
             continue
         if part == 2:
             n, _, rest = line.partition("|")
@@ -1127,7 +1150,8 @@ def bench_parse(out):
                 results.append(r)
     imgs.sort(key=lambda i: i["name"])
     return {"enabled": True, "online": True, "images": imgs, "results": results,
-            "compare": {"images": cimgs, "results": cres, "done": cdone}}
+            "compare": {"images": cimgs, "results": cres, "done": cdone},
+            "steps": {"images": sorted(simgs, key=lambda i: (i["model"], i["name"])), "results": sres, "done": sdone}}
 
 
 def bench_list():
@@ -1141,7 +1165,10 @@ def bench_list():
                "echo ---; cat results.jsonl 2>/dev/null; echo ===; "
                "for f in compare/*.png; do [ -f \"$f\" ] && stat -c '%%n|%%Y|%%s' \"$f\" | sed 's|^compare/||'; done; "
                "echo ---; cat compare/compare.jsonl 2>/dev/null; "
-               "tail -q -n 3 compare-run.log compare/compare-run.log 2>/dev/null | grep -q COMPARE_DONE && echo compare_done=1; true") % d
+               "tail -q -n 3 compare-run.log compare/compare-run.log 2>/dev/null | grep -q COMPARE_DONE && echo compare_done=1; "
+               "echo @@@; for f in steps/*/*.png; do [ -f \"$f\" ] && stat -c '%%n|%%Y' \"$f\" | sed 's|^steps/||'; done; "
+               "echo ---; cat steps/steps.jsonl 2>/dev/null; "
+               "tail -q -n 3 steps-run.log steps/steps-run.log 2>/dev/null | grep -q STEPS_DONE && echo steps_done=1; true") % d
         try:
             r = subprocess.run(["ssh", *SSH_OPTS, "root@" + HOST, cmd], capture_output=True, text=True, timeout=15)
             data = bench_parse(r.stdout) if r.returncode == 0 else {"enabled": True, "online": False}
@@ -1157,15 +1184,18 @@ def bench_image(name, mtime, thumb, folder=None):
     if not folder or not _BENCH_NAME.match(name or "") or not str(mtime).isdigit():
         return None
     kind = "thumb" if thumb else "full"
-    prefix = "" if folder == BENCH_DIR else "pic-" if folder == PIC_DIR else "cmp-"
+    prefix = ("" if folder == BENCH_DIR else "pic-" if folder == PIC_DIR
+              else "step-%s-" % os.path.basename(folder) if os.path.basename(os.path.dirname(folder)) == "steps" else "cmp-")
     path = os.path.join(BENCH_CACHE, "%s%s-%s-%s" % (prefix, kind, mtime,
                                                       name[:-4] + (".jpg" if thumb else ".png")))
     ctype = "image/jpeg" if thumb else "image/png"
-    try:
-        with open(path, "rb") as fh:
-            return fh.read(), ctype
-    except OSError:
-        pass
+    live = ".preview." in name            # rewritten after every step: fetch fresh, keep no copy
+    if not live:
+        try:
+            with open(path, "rb") as fh:
+                return fh.read(), ctype
+        except OSError:
+            pass
     src = shlex.quote(os.path.join(folder, name))
     cmd = ("magick %s -resize 512x512 -strip -quality 82 jpg:-" % src) if thumb else ("cat %s" % src)
     try:
@@ -1174,6 +1204,8 @@ def bench_image(name, mtime, thumb, folder=None):
         return None
     if r.returncode != 0 or not r.stdout:
         return None
+    if live:
+        return r.stdout, ctype
     try:
         os.makedirs(BENCH_CACHE, exist_ok=True)
         with open(path + ".tmp", "wb") as fh:
@@ -1218,7 +1250,7 @@ def pic_state(fresh=False):
 def pic_start(req):
     if not PIC_DIR:
         return {"ok": False, "error": "Not set up here."}
-    keep = {k: req.get(k) for k in ("model", "prompt", "seed", "w", "h", "ref") if k in req}
+    keep = {k: req.get(k) for k in ("model", "prompt", "seed", "w", "h", "ref", "sharp") if k in req}
     b64 = base64.b64encode(json.dumps(keep).encode()).decode()
     out = _picgen("start " + shlex.quote(b64), timeout=40)
     _pic_cache["data"] = None
@@ -2543,9 +2575,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "api/pic":
             mark_view()
             return self._send(200, pic_state())
-        if path.startswith(("api/bench/img/", "api/pic/img/", "api/compare/img/")):
+        if path.startswith(("api/bench/img/", "api/pic/img/", "api/compare/img/", "api/steps/img/")):
             q = urllib.parse.parse_qs(u.query)
-            folder = (PIC_DIR if path.startswith("api/pic/img/")
+            if path.startswith("api/steps/img/"):            # api/steps/img/<model>/<file>.png
+                mdl, _, fn = urllib.parse.unquote(path[len("api/steps/img/"):]).partition("/")
+                if not BENCH_DIR or not _STEP_MODEL.match(mdl):
+                    return self._err(404, "no such picture")
+                path = "api/steps/img/" + fn
+                step_folder = os.path.join(BENCH_DIR, "steps", mdl)
+            folder = (step_folder if path.startswith("api/steps/img/")
+                      else PIC_DIR if path.startswith("api/pic/img/")
                       else (os.path.join(BENCH_DIR, "compare") if BENCH_DIR else "") if path.startswith("api/compare/img/")
                       else None)
             got = bench_image(urllib.parse.unquote(path.split("/img/", 1)[1]), (q.get("v") or [""])[0],

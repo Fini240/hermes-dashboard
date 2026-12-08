@@ -57,6 +57,19 @@
 .pic-cmp-prompt b{color:var(--st-ink)}
 .pic-grid4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--st-s-3)}
 @media (max-width:600px){.pic-grid4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.pic-check{display:flex;gap:8px;align-items:center;font-size:var(--st-fs-sm);color:var(--st-ink-soft);cursor:pointer}
+.pic-check .muted{font-size:var(--st-fs-xs)}
+.pic-live{position:absolute;left:0;right:0;bottom:0;display:flex;flex-direction:column;gap:6px;padding:10px 12px;background:color-mix(in srgb,var(--st-surface) 82%,transparent);font-size:var(--st-fs-xs);color:var(--st-ink)}
+.pic-step-model{display:grid;grid-template-columns:minmax(0,420px) minmax(0,1fr);gap:var(--st-s-4);padding:var(--st-s-3) 0;border-top:1px solid var(--st-line-soft);align-items:start}
+.pic-step-model:first-child{border-top:0;padding-top:0}
+.pic-step-side{display:flex;flex-direction:column;gap:var(--st-s-3);min-width:0}
+.pic-step-side input[type=range]{width:100%;accent-color:var(--st-accent)}
+.pic-strip{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:6px}
+.pic-strip button{padding:0;border:2px solid transparent;border-radius:var(--st-r-sm);overflow:hidden;background:var(--st-surface-2);cursor:pointer;aspect-ratio:1;position:relative}
+.pic-strip button img{width:100%;height:100%;object-fit:cover;display:block}
+.pic-strip button span{position:absolute;left:3px;bottom:2px;font-size:10px;font-weight:700;color:#fff;text-shadow:0 1px 2px #000}
+.pic-strip button[aria-pressed="true"]{border-color:var(--st-accent)}
+@media (max-width:700px){.pic-step-model{grid-template-columns:minmax(0,1fr)}}
 .pic-model-h{font-size:var(--st-fs-md);font-weight:700;margin:var(--st-s-2) 0 0}
 @media (max-width:860px){.pic-top{grid-template-columns:minmax(0,1fr)}.pic{padding:var(--st-s-4)}}
 @media (max-width:600px){.pic-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -94,6 +107,7 @@
           <div class="pic-field" id="pic-size-field"><span class="pic-label">Shape</span><div class="pic-seg" id="pic-size"></div></div>
           <label class="pic-field"><span class="pic-label">Seed (empty = a new one each time)</span>
             <input type="text" id="pic-seed" inputmode="numeric" placeholder="random"></label>
+          <label class="pic-check"><input type="checkbox" id="pic-sharp"> Sharp preview while drawing <span class="muted">(real look, 2-3 s slower per step)</span></label>
           <div class="pic-note" id="pic-busy" hidden></div>
           <button class="st-btn st-btn--primary" id="pic-go">Make picture</button>
         </div>
@@ -102,6 +116,11 @@
           <p class="muted small" id="pic-empty">Nothing made yet.</p>
           <div class="pic-grid" id="pic-jobs"></div>
         </div>
+      </div>
+      <div class="st-card" id="pic-steps" hidden>
+        <div class="pic-h"><span class="card-title">Step by step</span><span class="muted small" id="pic-steps-note"></span></div>
+        <p class="muted small">The picture after every drawing step. Drag the slider or tap a step.</p>
+        <div id="pic-steps-rows"></div>
       </div>
       <div class="st-card" id="pic-cmp" hidden>
         <div class="pic-h"><span class="card-title">Quality comparison</span><span class="muted small" id="pic-cmp-note"></span></div>
@@ -119,6 +138,8 @@
     $("pic-size").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; size = +b.dataset.i; store.set("pic.size", size); paintForm(); };
     $("pic-models").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; model = b.dataset.m; store.set("pic.model", model); paintForm(); };
     $("pic-go").onclick = make;
+    $("pic-sharp").checked = store.get("pic.sharp", "0") === "1";
+    $("pic-sharp").onchange = () => store.set("pic.sharp", $("pic-sharp").checked ? "1" : "0");
     $("pic-prompt").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) make(); });
     $("pic-jobs").onclick = (e) => {
       const b = e.target.closest("button[data-act]"); if (!b) return;
@@ -171,6 +192,11 @@
       thumb = `<div class="pic-thumb pic-thumb--wait"><span class="pic-cap"><span class="err">${esc(j.error || "Failed")}</span></span></div>`;
     } else {
       const pct = j.steps ? Math.round(100 * (j.step || 0) / j.steps) : null;
+      if (j.preview) {
+        thumb = `<div class="pic-thumb"><img src="${img("pic", j.id + ".preview.png", j.preview, true)}" alt="Preview">
+          <div class="pic-live"><span>${esc(PHASE[j.phase] || "Drawing")}${j.steps ? ` · step ${j.step} of ${j.steps}` : ""}</span>
+          <div class="st-progress"><div class="st-progress__bar" style="width:${pct == null ? 4 : pct}%"></div></div></div></div>`;
+      } else
       thumb = `<div class="pic-thumb pic-thumb--wait"><span class="pic-cap"><b>${esc(PHASE[j.phase] || "Waiting")}</b>${j.steps ? ` · step ${j.step} of ${j.steps}` : ""}</span>
         <div class="st-progress"><div class="st-progress__bar" style="width:${pct == null ? (j.phase === "finishing" ? 100 : 4) : pct}%"></div></div></div>`;
     }
@@ -194,7 +220,7 @@
     const prompt = $("pic-prompt").value.trim();
     if (!prompt) { $("pic-prompt").focus(); return; }
     const [, w, h] = SIZES[size] || SIZES[0];
-    const body = {model, prompt, w, h, seed: $("pic-seed").value.trim()};
+    const body = {model, prompt, w, h, seed: $("pic-seed").value.trim(), sharp: $("pic-sharp").checked};
     if (cur && cur.edit) body.ref = ref;
     sending = true; paintForm();
     try {
@@ -294,11 +320,56 @@
     $("pic-cmp-note").textContent = c.done ? `${imgs.length} pictures · done` : `${imgs.length} pictures so far`;
   }
 
+  // Step by step: per model the picture after each drawing step, a slider and a strip to pick one
+  const stepPick = {};
+  const stepLabel = (n) => (n === "final.png" ? "Final" : `Step ${parseInt((n.match(/(\d+)/) || [0, 0])[1], 10)}`);
+  function paintSteps() {
+    const st = bench && bench.steps, imgs = (st && st.images) || [];
+    $("pic-steps").hidden = !imgs.length;
+    if (!imgs.length) return;
+    const models = [...new Set(imgs.map((i) => i.model))];
+    const order = (a, b) => (a.name === "final.png") - (b.name === "final.png") || a.name.localeCompare(b.name);
+    const sig = JSON.stringify(imgs.map((i) => i.model + i.name + i.mtime));
+    if ($("pic-steps-rows").dataset.sig !== sig) {
+      $("pic-steps-rows").dataset.sig = sig;
+      $("pic-steps-rows").innerHTML = models.map((m) => {
+        const list = imgs.filter((i) => i.model === m).sort(order);
+        const r = ((st.results || []).find((x) => x.model === m)) || {};
+        return `<div class="pic-step-model" data-m="${esc(m)}">
+          <a class="pic-thumb" target="_blank" rel="noopener" data-big><img alt="${esc(NAMES[m] || m)}"></a>
+          <div class="pic-step-side"><div class="pic-model-h" style="margin:0">${esc(NAMES[m] || m)}</div>
+            <div class="pic-cap" data-cap></div>
+            <input type="range" min="0" max="${list.length - 1}" step="1" aria-label="Step">
+            <div class="pic-strip">${list.map((i, k) => `<button type="button" data-k="${k}" title="${esc(stepLabel(i.name))}">
+              <img loading="lazy" src="api/steps/img/${encodeURIComponent(m)}/${encodeURIComponent(i.name)}?v=${i.mtime}&size=thumb" alt="">
+              <span>${i.name === "final.png" ? "✓" : esc(stepLabel(i.name).slice(5))}</span></button>`).join("")}</div>
+            ${r.wall_s != null ? `<div class="pic-cap">${esc(secs(r.wall_s))} in total${r.steps ? ` · ${esc(r.steps)} steps` : ""}</div>` : ""}</div></div>`;
+      }).join("");
+      for (const row of $("pic-steps-rows").children) {
+        const m = row.dataset.m, list = imgs.filter((i) => i.model === m).sort(order);
+        const show = (k) => {
+          k = Math.max(0, Math.min(list.length - 1, k)); stepPick[m] = list[k].name;
+          const i = list[k], base = `api/steps/img/${encodeURIComponent(m)}/${encodeURIComponent(i.name)}?v=${i.mtime}`;
+          row.querySelector("[data-big]").href = base;
+          row.querySelector("[data-big] img").src = base + "&size=thumb";
+          row.querySelector("[data-cap]").textContent = `${stepLabel(i.name)} of ${list.filter((x) => x.name !== "final.png").length}`;
+          row.querySelector("input").value = k;
+          for (const b of row.querySelectorAll(".pic-strip button")) b.setAttribute("aria-pressed", String(+b.dataset.k === k));
+        };
+        row.querySelector("input").oninput = (e) => show(+e.target.value);
+        row.querySelector(".pic-strip").onclick = (e) => { const b = e.target.closest("button"); if (b) show(+b.dataset.k); };
+        const keep = list.findIndex((i) => i.name === stepPick[m]);
+        show(keep >= 0 ? keep : list.length - 1);
+      }
+    }
+    $("pic-steps-note").textContent = st.done ? `${models.length} models · done` : `${imgs.length} pictures so far`;
+  }
+
   async function loadBench() {
     clearTimeout(benchTimer);
     try { bench = await getJSON("api/bench"); } catch (e) { /* keep the last answer */ }
     showTab();
-    if (built) { paintCompare(); paintBench(); }
+    if (built) { paintSteps(); paintCompare(); paintBench(); }
     benchTimer = setTimeout(loadBench, visible() ? 20000 : 120000);
   }
 
@@ -311,7 +382,7 @@
 
   window.addEventListener("dash:tab", (e) => {
     if (e.detail !== "pictures") return;
-    build(); if (pic) { paintForm(); paintJobs(); } paintCompare(); paintBench();
+    build(); if (pic) { paintForm(); paintJobs(); } paintSteps(); paintCompare(); paintBench();
     loadPic(); loadBench();
   });
   if (visible()) build();

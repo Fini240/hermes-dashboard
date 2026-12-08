@@ -65,7 +65,7 @@ def active(unit):
 
 def busy():
     """Why the cards are not free, or None."""
-    if active("picbench.service") or active("piccompare.service"):
+    if any(active(u) for u in ("picbench.service", "piccompare.service", "picsteps.service")):
         return "The picture benchmark is running. Try again when it is done."
     if any(active(u) for u in running_units()):
         return "A picture is already being made."
@@ -132,7 +132,7 @@ def start(b64):
     own(OUT)
     i = time.strftime("%Y%m%d-%H%M%S") + "-%04x" % random.getrandbits(16)
     job = {"id": i, "model": m, "label": MODELS[m]["label"], "prompt": prompt, "seed": seed, "w": w, "h": h,
-           "ref": ref, "status": "queued", "created": time.time()}
+           "ref": ref, "sharp": bool(req.get("sharp")), "status": "queued", "created": time.time()}
     save(job)
     own(jpath(i, ".json"))
     r = subprocess.run(["systemd-run", "--quiet", "--collect", "--unit", "picgen-" + i, "--uid", USER,
@@ -151,6 +151,10 @@ def run(i):
             "-p", job["prompt"]] + MODELS[job["model"]]["args"]
     if job.get("ref"):
         args += ["-r", jpath(job["ref"], ".png")]
+    # A preview after every step, overwritten in place: "proj" is a blurry projection of the latent at almost no
+    # cost; "vae" decodes the real look and costs 1.5-3 s a step (the "sharp preview" box).
+    args += ["--preview", "vae" if job.get("sharp") else "proj", "--preview-interval", "1",
+             "--preview-path", jpath(i, ".preview.png")]
     job.update(status="running", started=time.time())
     save(job)
     with open(jpath(i, ".log"), "w") as log:
@@ -158,6 +162,10 @@ def run(i):
     job["finished"] = time.time()
     if rc == 0 and os.path.exists(jpath(i, ".png")):
         job["status"] = "done"
+        try:
+            os.remove(jpath(i, ".preview.png"))
+        except OSError:
+            pass
     else:
         job.update(status="error", error=tail(i))
     save(job)
@@ -191,7 +199,7 @@ def progress(i):
 
 def listing():
     jobs = []
-    for p in sorted(glob.glob(os.path.join(OUT, "*.json")), reverse=True)[:40]:
+    for p in sorted((p for p in glob.glob(os.path.join(OUT, "*.json"))), reverse=True)[:40]:
         try:
             with open(p) as f:
                 j = json.load(f)
@@ -202,6 +210,10 @@ def listing():
                 j.update(status="error", error=j.get("error") or "stopped")
             else:
                 j["phase"], j["step"], j["steps"] = progress(j["id"])
+                try:
+                    j["preview"] = int(os.path.getmtime(jpath(j["id"], ".preview.png")))
+                except OSError:
+                    pass
         if j.get("status") == "done":
             try:
                 j["mtime"] = int(os.path.getmtime(jpath(j["id"], ".png")))
