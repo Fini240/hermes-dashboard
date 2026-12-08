@@ -202,6 +202,25 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(len(l), 3)
 
 
+class BenchParseTests(unittest.TestCase):
+    def test_bench_and_compare(self):
+        out = "\n".join(["z-image__gpu0.png|100|2000", "../evil.png|1|1", "---",
+                          '{"model": "z-image", "mode": "gpu0", "rc": 0}', "not json", "===",
+                          "fisherman__flux3.png|200|3000", "---",
+                          '{"prompt_id": "fisherman", "model": "flux3", "rc": 0, "wall_s": 29.1}', "compare_done=1"])
+        d = dashboard.bench_parse(out)
+        self.assertEqual([i["name"] for i in d["images"]], ["z-image__gpu0.png"])
+        self.assertEqual(len(d["results"]), 1)
+        self.assertEqual(d["compare"]["images"], [{"name": "fisherman__flux3.png", "mtime": 200}])
+        self.assertEqual(d["compare"]["results"][0]["wall_s"], 29.1)
+        self.assertTrue(d["compare"]["done"])
+        self.assertFalse(dashboard.bench_parse("---\n===\n---\n")["compare"]["done"])
+
+    def test_picture_names(self):
+        self.assertIsNone(dashboard.bench_image("../x.png", "1", True))
+        self.assertIsNone(dashboard.bench_image("a.png", "1", True, ""))       # that folder is not set up
+
+
 class CpuDeltaTests(unittest.TestCase):
     def pc(self, energy, stat_total_idle, uptime=1000, os_="linux", now_ns=None):
         total, idle = stat_total_idle

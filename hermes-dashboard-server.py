@@ -1067,11 +1067,33 @@ _bench_lock = threading.Lock()
 
 
 def bench_parse(out):
-    """The listing ssh printed: 'name|mtime|size' lines, a '---' line, then results.jsonl."""
+    """The listing ssh printed: 'name|mtime|size' lines, '---', results.jsonl, then the quality comparison:
+    '===', its pictures, '---', compare.jsonl, and a last line 'compare_done=0|1'."""
     imgs, results, part = [], [], 0
+    cimgs, cres, cdone = [], [], False
     for line in out.splitlines():
+        if line == "===":
+            part = 2
+            continue
         if line == "---":
-            part = 1
+            part = 3 if part >= 2 else 1
+            continue
+        if line.startswith("compare_done="):
+            cdone = line.endswith("1")
+            continue
+        if part == 2:
+            n, _, rest = line.partition("|")
+            t, _, size = rest.partition("|")
+            if _BENCH_NAME.match(n) and t.isdigit():
+                cimgs.append({"name": n, "mtime": int(t)})
+            continue
+        if part == 3:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(r, dict):
+                cres.append(r)
             continue
         if part == 0:
             n, _, rest = line.partition("|")
@@ -1086,7 +1108,8 @@ def bench_parse(out):
             if isinstance(r, dict):
                 results.append(r)
     imgs.sort(key=lambda i: i["name"])
-    return {"enabled": True, "online": True, "images": imgs, "results": results}
+    return {"enabled": True, "online": True, "images": imgs, "results": results,
+            "compare": {"images": cimgs, "results": cres, "done": cdone}}
 
 
 def bench_list():
@@ -1097,7 +1120,10 @@ def bench_list():
             return _bench_list["data"]
         d = shlex.quote(BENCH_DIR)
         cmd = ("cd %s 2>/dev/null || exit 0; for f in *.png; do [ -f \"$f\" ] && stat -c '%%n|%%Y|%%s' \"$f\"; done; "
-               "echo ---; cat results.jsonl 2>/dev/null; true") % d
+               "echo ---; cat results.jsonl 2>/dev/null; echo ===; "
+               "for f in compare/*.png; do [ -f \"$f\" ] && stat -c '%%n|%%Y|%%s' \"$f\" | sed 's|^compare/||'; done; "
+               "echo ---; cat compare/compare.jsonl 2>/dev/null; "
+               "tail -q -n 3 compare-run.log compare/compare-run.log 2>/dev/null | grep -q COMPARE_DONE && echo compare_done=1; true") % d
         try:
             r = subprocess.run(["ssh", *SSH_OPTS, "root@" + HOST, cmd], capture_output=True, text=True, timeout=15)
             data = bench_parse(r.stdout) if r.returncode == 0 else {"enabled": True, "online": False}
@@ -1109,11 +1135,12 @@ def bench_list():
 
 def bench_image(name, mtime, thumb, folder=None):
     """(bytes, content type) of one benchmark (or, with folder, made) picture, or None."""
-    folder = folder or BENCH_DIR
+    folder = BENCH_DIR if folder is None else folder      # "" = that kind is not set up here
     if not folder or not _BENCH_NAME.match(name or "") or not str(mtime).isdigit():
         return None
     kind = "thumb" if thumb else "full"
-    path = os.path.join(BENCH_CACHE, "%s%s-%s-%s" % ("pic-" if folder != BENCH_DIR else "", kind, mtime,
+    prefix = "" if folder == BENCH_DIR else "pic-" if folder == PIC_DIR else "cmp-"
+    path = os.path.join(BENCH_CACHE, "%s%s-%s-%s" % (prefix, kind, mtime,
                                                       name[:-4] + (".jpg" if thumb else ".png")))
     ctype = "image/jpeg" if thumb else "image/png"
     try:
@@ -2437,11 +2464,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "api/pic":
             mark_view()
             return self._send(200, pic_state())
-        if path.startswith("api/bench/img/") or path.startswith("api/pic/img/"):
+        if path.startswith(("api/bench/img/", "api/pic/img/", "api/compare/img/")):
             q = urllib.parse.parse_qs(u.query)
-            mine = path.startswith("api/pic/img/")
+            folder = (PIC_DIR if path.startswith("api/pic/img/")
+                      else (os.path.join(BENCH_DIR, "compare") if BENCH_DIR else "") if path.startswith("api/compare/img/")
+                      else None)
             got = bench_image(urllib.parse.unquote(path.split("/img/", 1)[1]), (q.get("v") or [""])[0],
-                              (q.get("size") or [""])[0] == "thumb", PIC_DIR if mine else None)
+                              (q.get("size") or [""])[0] == "thumb", folder)
             if not got:
                 return self._err(404, "no such picture (or the PC is asleep)")
             body, ctype = got

@@ -51,6 +51,12 @@
 .pic-table td.best{color:var(--st-accent-text);font-weight:700}
 .pic-scroll{overflow-x:auto}
 .pic-badge{display:inline-block;padding:1px 7px;border-radius:var(--st-r-pill);background:var(--st-accent-tint);color:var(--st-accent-text);font-size:11px;font-weight:600;margin-left:6px}
+.pic-cmp-row{display:flex;flex-direction:column;gap:8px;padding:var(--st-s-3) 0;border-top:1px solid var(--st-line-soft)}
+.pic-cmp-row:first-child{border-top:0;padding-top:0}
+.pic-cmp-prompt{font-size:var(--st-fs-sm);color:var(--st-ink-soft);line-height:1.45}
+.pic-cmp-prompt b{color:var(--st-ink)}
+.pic-grid4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--st-s-3)}
+@media (max-width:600px){.pic-grid4{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .pic-model-h{font-size:var(--st-fs-md);font-weight:700;margin:var(--st-s-2) 0 0}
 @media (max-width:860px){.pic-top{grid-template-columns:minmax(0,1fr)}.pic{padding:var(--st-s-4)}}
 @media (max-width:600px){.pic-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -96,6 +102,11 @@
           <p class="muted small" id="pic-empty">Nothing made yet.</p>
           <div class="pic-grid" id="pic-jobs"></div>
         </div>
+      </div>
+      <div class="st-card" id="pic-cmp" hidden>
+        <div class="pic-h"><span class="card-title">Quality comparison</span><span class="muted small" id="pic-cmp-note"></span></div>
+        <p class="muted small">The same prompt for every model, side by side. Tap a picture to see it full size.</p>
+        <div id="pic-cmp-rows"></div>
       </div>
       <div class="st-card" id="pic-bench" hidden>
         <div class="pic-h"><span class="card-title">Benchmark on the two RTX 3060s</span><span class="muted small" id="pic-bench-note"></span></div>
@@ -253,11 +264,38 @@
     $("pic-bench-note").textContent = `${res.length} runs · ${imgs.length} pictures`;
   }
 
+  // Quality comparison: one row per prompt, the models side by side.
+  const CMP_MODELS = ["z-image", "flux3", "h3-q4", "h3-q8"];
+  function paintCompare() {
+    const c = bench && bench.compare;
+    const imgs = (c && c.images) || [], res = (c && c.results) || [];
+    $("pic-cmp").hidden = !(imgs.length || res.length);
+    if ($("pic-cmp").hidden) return;
+    const prompts = [], text = {}, byKey = {};
+    for (const r of res) {
+      if (!prompts.includes(r.prompt_id)) prompts.push(r.prompt_id);
+      if (r.prompt) text[r.prompt_id] = r.prompt;
+      byKey[`${r.prompt_id}__${r.model}`] = r;
+    }
+    for (const i of imgs) { const p = i.name.split("__")[0]; if (!prompts.includes(p)) prompts.push(p); }
+    const models = CMP_MODELS.concat([...new Set(res.map((r) => r.model))].filter((m) => !CMP_MODELS.includes(m)));
+    const h = prompts.map((p) => `<div class="pic-cmp-row"><div class="pic-cmp-prompt"><b>${esc(p.replace(/-/g, " "))}</b>${text[p] ? ` · ${esc(text[p])}` : ""}</div>
+      <div class="pic-grid4">${models.map((m) => {
+        const key = `${p}__${m}`, r = byKey[key], im = imgs.find((i) => i.name === key + ".png");
+        const th = im ? `<a class="pic-thumb" href="${img("compare", im.name, im.mtime)}" target="_blank" rel="noopener"><img loading="lazy" src="${img("compare", im.name, im.mtime, true)}" alt="${esc(NAMES[m] || m)}: ${esc(text[p] || p)}"></a>`
+          : `<div class="pic-thumb pic-thumb--wait"><span class="pic-cap">${r && r.rc ? "Failed" : c.done ? "No picture" : "Waiting…"}</span></div>`;
+        const cap = `<b>${esc(NAMES[m] || m)}</b>${r && r.rc === 0 && r.wall_s != null ? ` · ${secs(r.wall_s)}` : r && r.rc ? " · failed" : ""}`;
+        return `<div class="pic-item">${th}<div class="pic-cap">${cap}</div></div>`;
+      }).join("")}</div></div>`).join("");
+    if ($("pic-cmp-rows").dataset.h !== h) { $("pic-cmp-rows").innerHTML = h; $("pic-cmp-rows").dataset.h = h; }
+    $("pic-cmp-note").textContent = c.done ? `${imgs.length} pictures · done` : `${imgs.length} pictures so far`;
+  }
+
   async function loadBench() {
     clearTimeout(benchTimer);
     try { bench = await getJSON("api/bench"); } catch (e) { /* keep the last answer */ }
     showTab();
-    if (built) paintBench();
+    if (built) { paintCompare(); paintBench(); }
     benchTimer = setTimeout(loadBench, visible() ? 20000 : 120000);
   }
 
@@ -270,7 +308,7 @@
 
   window.addEventListener("dash:tab", (e) => {
     if (e.detail !== "pictures") return;
-    build(); if (pic) { paintForm(); paintJobs(); } paintBench();
+    build(); if (pic) { paintForm(); paintJobs(); } paintCompare(); paintBench();
     loadPic(); loadBench();
   });
   if (visible()) build();

@@ -22,25 +22,25 @@ H3 = ["--llm", f"{M}/h3-image/qwen3vl_32b_minimax_h3-Q4_K_M.gguf",
       "--vae", f"{M}/h3-image/vae/minimax_h3_image_vae_fp16.safetensors",
       "--cfg-scale", "1.0", "--steps", "6", "--sampling-method", "euler", "--sigmas", "minimax-h3-image",
       "--rng", "cpu", "--diffusion-fa", "--vae-tiling"]
-# Placement: the text encoder (and VAE) on GPU1, the diffusion model alone on GPU0. H3's 18 GB text encoder
-# fits no card, so its weights stay in RAM.
+# Placement, the fastest for one picture in the benchmark (09.12.2026): Z-Image and Flux-3 with the text encoder
+# (and VAE) on GPU1 and the diffusion model alone on GPU0; H3 with its diffusion layers split over both cards.
+# H3's 18 GB text encoder fits no card, so its weights stay in RAM.
 TE_GPU1 = ["--backend", "diffusion=cuda0,te=cuda1,vae=cuda1"]
+SPLIT = ["--backend", "diffusion=cuda0&cuda1,te=cuda1,vae=cuda0", "--params-backend", "te=cpu"]
 MODELS = {
     "z-image": {"label": "Z-Image Turbo", "note": "Fast, photo-real. About 20 s.",
                 "args": ["--diffusion-model", f"{M}/z-image/z_image_turbo-Q8_0.gguf",
                          "--llm", f"{M}/z-image/Qwen3-4B-Instruct-2507-Q8_0.gguf",
                          "--vae", f"{M}/z-image/ae.safetensors", "--cfg-scale", "1.0", "--steps", "8"] + TE_GPU1},
-    "flux3": {"label": "Flux-3 Klein", "note": "Good with text and layouts.",
+    "flux3": {"label": "Flux-3 Klein", "note": "Good with text and layouts. About 30 s.",
               "args": ["--diffusion-model", f"{M}/flux3-klein/flux3-image-klein-Q8_0.gguf",
                        "--llm", f"{M}/flux3-klein/Qwen3VL-4B-Instruct-Q8_0.gguf",
                        "--vae", f"{M}/flux3-klein/split_files/vae/flux2-vae.safetensors",
                        "--cfg-scale", "1.0", "--steps", "16", "--sampling-method", "euler"] + TE_GPU1},
-    "h3-q4": {"label": "MiniMax H3 (Q4)", "note": "Biggest model, slow.",
-              "args": ["--diffusion-model", f"{M}/h3-image/minimax_h3_image_pruned-Q4_K_M.gguf"] + H3
-                      + TE_GPU1 + ["--params-backend", "te=cpu"]},
+    "h3-q4": {"label": "MiniMax H3 (Q4)", "note": "Biggest model, slow. About 80 s.",
+              "args": ["--diffusion-model", f"{M}/h3-image/minimax_h3_image_pruned-Q4_K_M.gguf"] + H3 + SPLIT},
     "h3-q8": {"label": "MiniMax H3 (Q8)", "note": "Like Q4, a little sharper, slower.",
-              "args": ["--diffusion-model", f"{M}/h3-image/minimax_h3_image_pruned-Q8_0.gguf"] + H3
-                      + TE_GPU1 + ["--params-backend", "te=cpu"]},
+              "args": ["--diffusion-model", f"{M}/h3-image/minimax_h3_image_pruned-Q8_0.gguf"] + H3 + SPLIT},
     "qwen-edit": {"label": "Qwen Image Edit", "note": "Changes a picture you made here.", "edit": True,
                   "args": ["--diffusion-model", f"{M}/qwen-edit/qwen-image-edit-2511-Q8_0.gguf",
                            "--llm", f"{M}/qwen-edit/Qwen2.5-VL-7B-Instruct.Q8_0.gguf",
@@ -65,7 +65,7 @@ def active(unit):
 
 def busy():
     """Why the cards are not free, or None."""
-    if active("picbench.service"):
+    if active("picbench.service") or active("piccompare.service"):
         return "The picture benchmark is running. Try again when it is done."
     if any(active(u) for u in running_units()):
         return "A picture is already being made."
