@@ -215,4 +215,11 @@ main { flex: 1; min-height: 0; display: flex; }
 .net-dl__bar { height: 6px; }
 .net-dl__meta .nw { white-space: nowrap; }
 .net-dl__meta { font-size: var(--st-fs-xs); color: var(--st-ink-muted); font-variant-numeric: tabular-nums; }
+/* the status card's labelled bars (a picture: text encoder, then the image) */
+.state-bars { display: flex; flex-direction: column; gap: var(--st-s-2); }
+.state-bars[hidden] { display: none; }
+.state-bars__row { display: grid; grid-template-columns: 7.5em minmax(0, 1fr) 11em; align-items: center; gap: var(--st-s-3); font-size: var(--st-fs-sm); }
+.state-bars__label { color: var(--st-ink-soft); font-weight: var(--st-fw-medium); }
+.state-bars__note { color: var(--st-ink-muted); font-size: var(--st-fs-xs); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 600px) { .state-bars__row { grid-template-columns: 6.5em minmax(0, 1fr); } .state-bars__note { grid-column: 2; } }
 

@@ -328,6 +328,17 @@ function pcState() {
     return {kind: "video-idle", state: "busy", text: "Video · idle", short: "Video", label: "The video engine holds the GPU — idle",
             detail: "chat waits until it gives the GPU back", act: {label: "Give GPU back", tab: "manage", card: "mg-eng-card"}};
   }
+  // a picture being drawn (the Pictures tab or a benchmark): a bar for the text encoder and one for the image
+  const pics = (stats && stats.online !== false && stats.pc && stats.pc.pictures) || [];
+  if (pics.length) {
+    const j = pics[0], two = pics.length > 1;
+    const mmss = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+    return {kind: "picture", state: "busy", text: `Picture · ${j.image.pct} %`, short: "Picture",
+            label: `${j.source === "benchmark" ? "Benchmark" : "Making a picture"} · ${j.model}${two ? ` (${pics.length} at once, one per card)` : ""}`,
+            detail: [`${mmss(j.elapsed)} so far`],
+            bars: [{label: "Text encoder", pct: j.te.pct, note: j.te.note}, {label: "Image", pct: j.image.pct, note: j.image.note}],
+            act: {label: "Open Pictures", tab: "pictures"}};
+  }
   if (live.state === "loading" || (llmRunning(e) && e.state === "loading")) return loadingState(e);
   if (!lastMetrics) {
     if (!stats && metricsFailures < 3) return {kind: "connecting", state: "idle", text: "Connecting…", short: "…", label: "Connecting…"};
@@ -411,7 +422,15 @@ function renderStatus(p) {
   $("state-detail").innerHTML = subHtml(p.detail);
   act.hidden = !p.act;
   if (p.act) { act.textContent = p.act.label; act.onclick = () => goTo(p.act.tab, p.act.card); }
-  prog.hidden = p.pct == null;
+  prog.hidden = p.pct == null || !!p.bars;
+  // several labelled bars (a picture: text encoder, image) instead of the single one
+  let bars = $("state-bars");
+  if (!bars) { prog.insertAdjacentHTML("afterend", `<div class="state-bars" id="state-bars"></div>`); bars = $("state-bars"); }
+  const bh = (p.bars || []).map((b) => `<div class="state-bars__row"><span class="state-bars__label">${esc(b.label)}</span>` +
+    `<div class="st-progress"><div class="st-progress__bar" style="width:${Math.max(0, Math.min(100, b.pct || 0))}%"></div></div>` +
+    `<span class="state-bars__note">${esc(b.note || "")}</span></div>`).join("");
+  if (bars.dataset.h !== bh) { bars.innerHTML = bh; bars.dataset.h = bh; }
+  bars.hidden = !p.bars;
   const tone = p.tone || (p.kind === "reading" ? "info" : null);
   if (tone) prog.dataset.tone = tone; else delete prog.dataset.tone;
   $("state-bar").style.width = `${p.pct || 0}%`;

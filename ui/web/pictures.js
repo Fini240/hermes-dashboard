@@ -61,8 +61,8 @@
 @media (max-width:860px){.pic-top{grid-template-columns:minmax(0,1fr)}.pic{padding:var(--st-s-4)}}
 @media (max-width:600px){.pic-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 `;
-  const MODES = {gpu0: "One card", "te-gpu1": "Text encoder on GPU 1", split: "Layer split", row: "Row split", parallel: "One picture per card"};
-  const MODE_ORDER = ["gpu0", "te-gpu1", "split", "row", "parallel"];
+  const MODES = {gpu0: "One card", "te-gpu1": "Text encoder on GPU 1", split: "Layer split", parallel: "One picture per card"};
+  const MODE_ORDER = ["gpu0", "te-gpu1", "split", "parallel"];
   const NAMES = {"z-image": "Z-Image Turbo", flux3: "Flux-3 Klein", "h3-q4": "MiniMax H3 (Q4)", "h3-q8": "MiniMax H3 (Q8)", "qwen-edit": "Qwen Image Edit"};
   const SIZES = [["Square", 1024, 1024], ["Landscape", 1216, 832], ["Portrait", 832, 1216]];
   const PHASE = {starting: "Starting", loading: "Loading the model", drawing: "Drawing", finishing: "Finishing"};
@@ -220,7 +220,10 @@
 
   // ---- benchmark
   function paintBench() {
-    const imgs = (bench && bench.images) || [], res = (bench && bench.results) || [];
+    // "row" runs are not real in this sd.cpp build (it falls back to the layer split), so they are left out
+    const fake = (m) => m === "row";
+    const imgs = ((bench && bench.images) || []).filter((i) => !fake((i.name.slice(0, -4).split("__")[1] || "").replace(/-[ab]$/, "")));
+    const res = ((bench && bench.results) || []).filter((r) => !fake(r.mode));
     $("pic-bench").hidden = !(bench && bench.enabled && (imgs.length || res.length));
     if ($("pic-bench").hidden) return;
     const models = [...new Set(res.map((r) => r.model).concat(imgs.map((i) => i.name.split("__")[0])))];

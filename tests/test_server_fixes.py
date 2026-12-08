@@ -221,6 +221,22 @@ class BenchParseTests(unittest.TestCase):
         self.assertIsNone(dashboard.bench_image("a.png", "1", True, ""))       # that folder is not set up
 
 
+class SdJobTests(unittest.TestCase):
+    def job(self, rest):
+        return dashboard.sd_jobs({"sdjob_9": "z_image_turbo-Q8_0.gguf|12|/home/u/ai-models/out/a.log|" + rest})[0]
+
+    def test_phases(self):
+        j = self.job("0|0|0|0||load|120|400|Qwen3-4B-Instruct-2507-Q8_0.gguf|0")
+        self.assertEqual((j["model"], j["source"], j["te"]["note"], j["image"]["pct"]), ("Z-Image Turbo", "picture", "loading 30 %", 0))
+        j = self.job("1|1|0|0|8|step|3|8|z_image_turbo-Q8_0.gguf|1")
+        self.assertEqual((j["te"]["pct"], j["image"]["pct"], j["image"]["note"]), (100, 38, "step 3 of 8"))
+        j = self.job("1|1|0|0|8||||ae.safetensors|1")
+        self.assertEqual(j["image"]["note"], "preparing the model · 8 steps")
+        j = self.job("1|1|1|0|8|step|10|49|ae.safetensors|1")
+        self.assertEqual((j["image"]["pct"], j["image"]["note"]), (100, "decoding 10/49"))
+        self.assertEqual(dashboard.sd_jobs({"sdjob_1": "short|1"}), [])
+
+
 class CpuDeltaTests(unittest.TestCase):
     def pc(self, energy, stat_total_idle, uptime=1000, os_="linux", now_ns=None):
         total, idle = stat_total_idle

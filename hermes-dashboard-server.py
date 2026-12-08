@@ -194,6 +194,24 @@ if pgrep -x pacman >/dev/null 2>&1; then
   for _f in /var/cache/pacman/pkg/*.part; do [ -f "$_f" ] || continue; _n=$((_n+1)); _d=$((_d + $(stat -c %s "$_f"))); done
   [ $_n -gt 0 ] && echo "dl_pacman=$_d|$_n"
 fi
+# Pictures being made (stable-diffusion.cpp's sd-cli, from the dashboard or a
+# benchmark): its log (stdout) says how far it is. One line per process:
+# model file|seconds running|log path|te done|sampling started|sampling done|
+# decode done|steps|last bar kind (step/load)|bar k|bar n|file being loaded|load done
+for _p in $(pgrep -x sd-cli 2>/dev/null); do
+  _l=$(readlink /proc/$_p/fd/1 2>/dev/null); [ -f "$_l" ] || continue
+  _m=$(tr '\0' '\n' < /proc/$_p/cmdline | awk 'p{print;exit} $0=="--diffusion-model"{p=1}')
+  _s=$(tr '\r' '\n' < "$_l" | awk '
+    /encode_prompt completed in/ {enc=1}
+    /sampling started/ {ss=1; kind=""; k=""; nn=""; if (match($0,/steps=[0-9]+/)) steps=substr($0,RSTART+6,RLENGTH-6)}
+    /sample completed in/ {sd=1}
+    /vae_decode completed/ {vd=1}
+    /loading [0-9]+\/[0-9]+ tensors from/ {lf=$0; sub(/.* tensors from /,"",lf); sub(/ ---.*/,"",lf); n=split(lf,a,"/"); lf=a[n]; lc=0}
+    /loading tensors completed/ {lc=1}
+    /\| *[0-9]+\/[0-9]+ - / {x=$0; sub(/.*\| */,"",x); split(x,b," "); split(b[1],c,"/"); k=c[1]; nn=c[2]; kind=(x ~ /s\/it|it\/s/) ? "step" : "load"}
+    END {printf "%d|%d|%d|%d|%s|%s|%s|%s|%s|%d", enc, ss, sd, vd, steps, kind, k, nn, lf, lc}')
+  echo "sdjob_$_p=${_m##*/}|$(ps -o etimes= -p $_p | tr -d ' ')|$_l|$_s"
+done
 # Which program receives the most: per process, the bytes its open TCP
 # connections have received (the server turns two probes into a rate).
 ss -tnpiH state established 2>/dev/null | awk '
@@ -1218,6 +1236,62 @@ def pic_cancel(job_id):
     return {"ok": True}
 
 
+# --- pictures in progress (sd-cli) --------------------------------------------------
+_SD_MODELS = (("z_image", "Z-Image Turbo", "z-image"), ("flux3", "Flux-3 Klein", "flux3"),
+              ("minimax_h3_image_pruned-Q4", "MiniMax H3 (Q4)", "h3-q4"), ("minimax_h3_image_pruned-Q8", "MiniMax H3 (Q8)", "h3-q8"),
+              ("qwen-image-edit", "Qwen Image Edit", "qwen-edit"))
+# How long the text encoder took in the benchmark, when the benchmark has no number yet
+_SD_ENCODE_S = {"z-image": 3, "flux3": 10, "h3-q4": 42, "h3-q8": 42, "qwen-edit": 15}
+
+
+def _sd_encode_expected(key):
+    """Typical text-encoder seconds for a model: the benchmark's median, else a fixed guess."""
+    d = _bench_list.get("data") or {}
+    vals = sorted(r["encode_s"] for r in (d.get("results") or [])
+                  if r.get("model") == key and r.get("rc") == 0 and isinstance(r.get("encode_s"), (int, float)))
+    return vals[len(vals) // 2] if vals else _SD_ENCODE_S.get(key, 15)
+
+
+def sd_jobs(pc):
+    """Pictures being drawn right now, each with a text-encoder and an image bar (0-100) and a note."""
+    out = []
+    for k, v in pc.items():
+        if not k.startswith("sdjob_"):
+            continue
+        f = v.split("|")
+        if len(f) < 13:
+            continue
+        model, secs, log = f[0], f[1], f[2]
+        enc, ss, sd, vd = (x == "1" for x in f[3:7])
+        steps, kind, bk, bn, lf, lc = f[7], f[8], f[9], f[10], f[11], f[12] == "1"
+        num = lambda x: int(x) if x.isdigit() else None
+        steps, bk, bn, secs = num(steps), num(bk), num(bn), num(secs) or 0
+        label, key = next(((l, kk) for p, l, kk in _SD_MODELS if model.startswith(p)), (model.rsplit(".", 1)[0] or "picture", ""))
+        loading_te = kind == "load" and not lc and lf and lf != model and "vae" not in lf.lower() and lf != "ae.safetensors"
+        if enc:
+            te = {"pct": 100, "note": "done"}
+        elif loading_te and bn:
+            te = {"pct": round(50 * bk / bn), "note": "loading %d %%" % round(100 * bk / bn)}
+        else:
+            te = {"pct": min(95, round(100 * secs / max(1, _sd_encode_expected(key)))), "note": "reading the prompt"}
+        if vd:
+            im = {"pct": 100, "note": "saving"}
+        elif sd:
+            im = {"pct": 100, "note": ("decoding %d/%d" % (bk, bn)) if kind == "step" and bn else "decoding"}
+        elif ss and kind == "step" and bn:
+            im = {"pct": round(100 * bk / bn), "note": "step %d of %d" % (bk, bn)}
+        elif ss and kind == "load" and bn and not lc:
+            im = {"pct": 0, "note": "loading the model %d %%" % round(100 * bk / bn)}
+        elif ss:
+            im = {"pct": 0, "note": "preparing the model" + (" · %d steps" % steps if steps else "")}
+        else:
+            im = {"pct": 0, "note": "waits for the text encoder"}
+        out.append({"model": label, "key": key, "source": "benchmark" if "/bench" in log else "picture",
+                    "elapsed": secs, "te": te, "image": im})
+    out.sort(key=lambda j: -j["elapsed"])
+    return out
+
+
 # --- what is downloading ------------------------------------------------------
 
 _HF_FLAGS_WITH_VALUE = {"--local-dir", "--revision", "--repo-type", "--cache-dir", "--token", "--max-workers"}
@@ -1401,7 +1475,7 @@ def nvidia_gpus(pc):
     out = []
     for k in sorted((k for k in pc if k.startswith("nvgpu")), key=lambda k: int(k[5:] or 0) if k[5:].isdigit() else 0):
         f = [x.strip() for x in str(pc[k]).split(",")]
-        if len(f) < 14:
+        if len(f) < 13:
             continue
         mib = lambda x: _nvf(x) * 1048576 if _nvf(x) is not None else None
         out.append({"index": int(_nvf(f[0]) or 0), "util": _nvf(f[1]), "mem_used": mib(f[2]), "mem_total": mib(f[3]),
@@ -1608,6 +1682,11 @@ def poll_once(st, t0):
 
     if pc:
         snap["pc"] = pc_stats(pc, cpu_watts, cpu_pct, net)
+        try:
+            snap["pc"]["pictures"] = sd_jobs(pc)
+        except Exception:
+            traceback.print_exc()
+            snap["pc"]["pictures"] = []
         try:
             snap["pc"]["downloads"], st["dl"] = downloads(pc, st.get("dl"), t0)
         except Exception:                      # never let this cost the rest of the snapshot
