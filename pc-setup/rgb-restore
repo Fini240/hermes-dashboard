@@ -7,24 +7,30 @@ CLIENT="openrgb --client 127.0.0.1:6742"
 STATE=/var/lib/hermes-rgb/state
 
 # Server startup detection takes ~20s, so wait for it rather than racing it.
+# The server answers --list-devices long before detection is done (with an
+# empty or partial list), so wait for the fan controller itself to show up when
+# it is plugged in (04.12.2026: restore ran after 1 s, fans stayed dark).
+want="."
+lsusb -d 1b1c:0c1a >/dev/null 2>&1 && want="Corsair Lighting Node"
 i=0
-while [ $i -lt 40 ]; do
-  $CLIENT --list-devices >/dev/null 2>&1 && break
+while [ $i -lt 45 ]; do
+  $CLIENT --list-devices 2>/dev/null | grep -q "$want" && break
   i=$((i+1)); sleep 2
 done
+sleep 3   # let the rest of the detection pass settle
 
 # Corsair channel zones come up sized to ZERO leds, and a zone with no leds
 # swallows every colour write in silence — which is exactly why the fans stayed
 # dark while the DRAM obeyed. Nothing reports how many leds are physically on
 # the chain, so both headers are addressed at their full length: whatever is
 # plugged in then falls inside the range, and the rest simply is not there.
-idx=$($CLIENT --list-devices 2>/dev/null | grep -m1 "Corsair Lighting Node" | cut -d: -f1)
-if [ -n "$idx" ] && ! $CLIENT --list-detailed 2>/dev/null | grep -q "Corsair RGB Header 1, LED 204"; then
+# Every listed instance is sized (the server sometimes lists the devices twice).
+for idx in $($CLIENT --list-devices 2>/dev/null | grep "Corsair Lighting Node" | cut -d: -f1); do
   # --size is rejected unless a mode/colour comes with it in the same call.
   for z in 0 1; do
     $CLIENT --device "$idx" --zone "$z" --size 204 --mode direct --color 000000 >/dev/null 2>&1
   done
-fi
+done
 
 s=$(cat "$STATE" 2>/dev/null)
 [ -n "$s" ] || exit 0
