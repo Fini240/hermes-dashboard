@@ -133,7 +133,8 @@ EOF
         flock -w 90 9
         refuse_if_rendering
         end_h3_loan
-        systemctl stop strata.service && echo ok
+        # a deliberate stop: Strata exits 1 on the way down (BrokenPipe), which is not a failure to show
+        systemctl stop strata.service && { systemctl reset-failed strata.service 2>/dev/null; echo ok; }
         ;;
     h3)
         exec 9>/run/llm-engine.lock
