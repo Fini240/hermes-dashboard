@@ -569,24 +569,27 @@
   // come from this dashboard's probe, which also sees what Strata cannot (CPU temperature, system draw, fan).
   const CARDS = {
     speed: "Speed", gpu: "GPU load", vram: "VRAM", temp: "GPU temp", sysw: "System draw", cpu: "CPU",
-    cputemp: "CPU temp", ram: "RAM", power: "GPU power", fan: "GPU fan", disk: "Disk read", pcie: "PCIe"};
+    cputemp: "CPU temp", ram: "RAM", power: "GPU power", fan: "GPU fan", disk: "Disk read", pcie: "PCIe", net: "Network"};
   const EXTRA = {
     sysw: {icon: "bolt", max: 750}, cputemp: {icon: "thermometer", max: 95},
-    ram: {icon: "memory", max: 100}, fan: {icon: "activity", max: 3300, tone: "info"}};
+    ram: {icon: "memory", max: 100}, fan: {icon: "activity", max: 3300, tone: "info"},
+    net: {icon: "download", max: 131072}};   // the scale grows with the traffic; 128 KB/s keeps idle chatter flat
   // the Monitor's two headings; a card moves only within its own (order and drag stay per group)
   const GROUPS = {gpu: "GPU", sys: "System"};
   const GROUP = {speed: "gpu", gpu: "gpu", vram: "gpu", temp: "gpu", power: "gpu", fan: "gpu", pcie: "gpu",
-                 cpu: "sys", cputemp: "sys", ram: "sys", sysw: "sys", disk: "sys"};
+                 cpu: "sys", cputemp: "sys", ram: "sys", sysw: "sys", disk: "sys", net: "sys"};
   // the server's history series for each extra card (/metrics history); the local buffer H only stands in
   // for an older server that does not send them
-  const SERIES = {sysw: "total_watts", cputemp: "cpu_temp", ram: "ram_pct", fan: "gpu_fan"};
+  const SERIES = {sysw: "total_watts", cputemp: "cpu_temp", ram: "ram_pct", fan: "gpu_fan", net: "net_rx"};
   const MIN = {cputemp: 30};
   const SECTIONS = {state: ["Status", ".state-card"], ctx: ["Context and memory", ".ctx-card"],
                     req: ["Recent requests", ".req-card"], cc: ["Conversation cache", "#cc-card"]};
   // PCIe stays empty on AMD cards (Strata reads it through NVML), so it starts hidden; GPU power is folded into
   // System draw's line, disk reads matter only when experts stream from the SSD.
-  const DEFAULT_LAYOUT = {order: ["speed", "gpu", "vram", "temp", "power", "fan", "pcie", "cpu", "cputemp", "ram", "sysw", "disk"],
+  const DEFAULT_LAYOUT = {order: ["speed", "gpu", "vram", "temp", "power", "fan", "pcie", "cpu", "cputemp", "ram", "sysw", "net", "disk"],
                           hidden: ["power", "fan", "disk", "pcie"], sections: {state: true, ctx: true, req: true, cc: true}};
+  // cards added after a layout was saved start hidden, except these (asked for, so they should just appear)
+  const SHOWN_NEW = ["net"];
   let layout;
   try { layout = JSON.parse(store.get("dash.monitor-layout", "null")); } catch (e) { layout = null; }
   // a saved layout from an older page (or a broken one): known cards only, each once; new cards are added hidden
@@ -595,7 +598,7 @@
     if (!l || typeof l !== "object" || !Array.isArray(l.order)) return fresh;
     const order = [...new Set(l.order.filter((k) => k in CARDS))];
     const hidden = [...new Set((Array.isArray(l.hidden) ? l.hidden : fresh.hidden).filter((k) => k in CARDS))];
-    for (const k of Object.keys(CARDS)) if (!order.includes(k)) { order.push(k); if (!hidden.includes(k)) hidden.push(k); }
+    for (const k of Object.keys(CARDS)) if (!order.includes(k)) { order.push(k); if (!hidden.includes(k) && !SHOWN_NEW.includes(k)) hidden.push(k); }
     // a layout from before the groups: the GPU cards first, then the System ones, each in its saved order
     const g = Object.keys(GROUPS);
     order.sort((a, b) => g.indexOf(GROUP[a]) - g.indexOf(GROUP[b]));
@@ -605,7 +608,7 @@
   }
   layout = cleanLayout(layout);
   const saveLayout = () => store.set("dash.monitor-layout", JSON.stringify(layout));
-  const H = {sysw: [], cputemp: [], ram: [], fan: []};
+  const H = {sysw: [], cputemp: [], ram: [], fan: [], net: [], netUp: []};
 
   function cardEl(key) { const v = $(`mv-${key}`); return v ? v.closest(".metric-card") : null; }
   function buildExtraCards() {
@@ -645,6 +648,7 @@
     const p = s && s.online ? s.pc : null;
     if (!p) {                                       // asleep, starting or unreachable: nothing to show, nothing to keep
       for (const k of Object.keys(EXTRA)) { setVal(k, null, "", ""); H[k] = []; spark(k, []); }
+      H.netUp = []; netSpark([], [], 1);
       return;
     }
     const hw = (m && m.hardware) || {}, hist = (m && m.history) || {};
@@ -670,10 +674,35 @@
     const fanUnit = p.fan_unit || "rpm";   // NVIDIA reports % of max, amdgpu rpm
     setVal("fan", p.fan != null ? fmt(p.fan) : null, fanUnit, junction != null ? `GPU ${fmt(junction)} °C` : "");
     push("fan", p.fan);
+    // download big, upload under it; the two lines share one scale, coloured like the sub-line (its legend)
+    setVal("net", p.net_rx != null ? rate(p.net_rx)[0] : null, p.net_rx != null ? rate(p.net_rx)[1] : "",
+           p.net_rx == null && p.net_tx == null ? "" : [`↓ ${rate(p.net_rx).join(" ")}`, `↑ ${rate(p.net_tx).join(" ")}`]);
+    push("net", p.net_rx); push("netUp", p.net_tx);
     for (const [k, x] of Object.entries(EXTRA)) {
+      if (k === "net") { netSpark(hist.net_rx, hist.net_tx, x.max); continue; }
       const server = hist[SERIES[k]];
       spark(k, Array.isArray(server) ? server : H[k], k === "fan" && fanUnit === "%" ? 100 : x.max, MIN[k], k === "cputemp" ? D().TEMP_BANDS.cpu : null);
     }
+  }
+  // bytes/s -> ["4.2", "MB/s"] (decimal units, as browsers and Steam count downloads)
+  function rate(b) {
+    if (b == null) return ["–", ""];
+    if (b < 1e6) return [fmt(b / 1e3, b < 1e4 ? 1 : 0), "KB/s"];
+    return [fmt(b / 1e6, b < 1e7 ? 1 : 0), "MB/s"];
+  }
+  function netSpark(down, up, max) {
+    const svg = $("sp-net"); if (!svg || !D()) return;
+    const d = Array.isArray(down) ? down : H.net, u = Array.isArray(up) ? up : H.netUp;
+    $("ms-net").classList.add("multi-gpu");          // the sub-line's colours: ↓ accent, ↑ info
+    for (const p of svg.querySelectorAll(":scope > .line, :scope > .area")) p.setAttribute("d", "");
+    const real = d.concat(u).filter((x) => x != null && !Number.isNaN(+x)).map(Number);
+    const top = Math.max(max, ...real);
+    [["d", "accent", d], ["u", "info", u]].forEach(([id, tone, v]) => {
+      if (!$(`sp-net-${id}`)) svg.insertAdjacentHTML("beforeend", `<g id="sp-net-${id}" style="color:var(--st-${tone})">` +
+        `<path class="area" fill="currentColor" opacity=".07"/><path class="line" fill="none" stroke="currentColor" stroke-width="1.6" ` +
+        `stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></g>`);
+      D().spark(`sp-net-${id}`, v, top, 0);
+    });
   }
   const spark = (k, values, max, min, bands) => { if (D() && $(`sp-${k}`)) D().spark(`sp-${k}`, values, max, min || 0, bands); };
   function buildLayoutCard() {

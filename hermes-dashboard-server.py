@@ -158,6 +158,17 @@ for h in /sys/class/hwmon/hwmon*/; do
 done
 awk '{s+=$1; if($1>m)m=$1; n++} END{if(n){printf "cpu_freq=%d\ncpu_freq_max=%d\n", s/n, m}}' /sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq 2>/dev/null
 echo "cpu_stat=$(head -1 /proc/stat)"
+# Network: bytes through the real network cards only (lo, tailscale0, docker and
+# other virtual links live under /sys/devices/virtual and would count the same
+# traffic twice). Cumulative, so the server turns two probes into a rate.
+_rx=0; _tx=0
+for _i in /sys/class/net/*; do
+  case "$(readlink -f "$_i")" in */virtual/*) continue ;; esac
+  _rx=$((_rx + $(cat "$_i/statistics/rx_bytes" 2>/dev/null || echo 0)))
+  _tx=$((_tx + $(cat "$_i/statistics/tx_bytes" 2>/dev/null || echo 0)))
+done
+echo "net_rx=$_rx"
+echo "net_tx=$_tx"
 echo "cpu_model=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ *//')"
 echo "ncpu=$(nproc)"
 echo "load=$(cut -d' ' -f1 /proc/loadavg)"
@@ -672,7 +683,7 @@ _snapshot = {"ok": False, "stale": True, "error": "starting up"}
 # so a sleep shows as a gap rather than being squeezed out of the line.
 _HIST_KEYS = ("gpu_util", "gpu_mem_used", "gpu_temp", "gpu_power", "cpu", "tok_s", "disk_read_mb",
               "gpu_pcie_rx_mb", "prefill_tok_s_mean",
-              "total_watts", "cpu_temp", "ram_pct", "gpu_fan", "gpu_mem_temp")
+              "total_watts", "cpu_temp", "ram_pct", "gpu_fan", "gpu_mem_temp", "net_rx", "net_tx")
 # Per-card series (gpu0_util ... gpu3_power) for machines with several GPUs: the page draws one
 # line per card in its own colour on the same graph. Always kept (None without the card), so every
 # series stays the same length as the others.
@@ -969,7 +980,8 @@ def cpu_deltas(prev, pc, now, max_gap):
     ns = _num(pc, "now_ns")
     cur = {"os": pc.get("_os"), "uptime": _num(pc, "uptime"), "wall": now,
            "t": ns / 1e9 if ns else None, "energy": _num(pc, "cpu_energy"),
-           "max": _num(pc, "cpu_energy_max"), "stat": _cpu_stat(pc)}
+           "max": _num(pc, "cpu_energy_max"), "stat": _cpu_stat(pc),
+           "net": (_num(pc, "net_rx"), _num(pc, "net_tx"))}
     if (prev is None or prev["os"] != cur["os"] or now - prev["wall"] > max_gap
             or (cur["uptime"] is not None and prev["uptime"] is not None
                 and cur["uptime"] < prev["uptime"])):
@@ -990,6 +1002,25 @@ def cpu_deltas(prev, pc, now, max_gap):
         if dtot > 0:
             pct = max(0.0, min(100.0, 100.0 * (1 - didle / dtot)))
     return watts, pct, cur
+
+
+def net_rates(prev, cur, max_gap):
+    """(download, upload) in bytes/s between two cpu_deltas states, or (None, None).
+
+    Same rules as the CPU figures: the two samples must belong together (same OS,
+    no reboot, a short gap), and a counter that went down (a card reset) re-seeds.
+    """
+    if not prev or not cur or prev.get("os") != cur.get("os") or cur["wall"] - prev["wall"] > max_gap:
+        return None, None
+    if cur["uptime"] is not None and prev["uptime"] is not None and cur["uptime"] < prev["uptime"]:
+        return None, None
+    dt = (cur["t"] - prev["t"]) if cur["t"] and prev["t"] else (cur["wall"] - prev["wall"])
+    if not dt or dt <= 0:
+        return None, None
+    out = []
+    for a, b in zip(prev.get("net") or (None, None), cur.get("net") or (None, None)):
+        out.append((b - a) / dt if a is not None and b is not None and b >= a else None)
+    return tuple(out)
 
 
 def gpu_temps(pc):
@@ -1084,7 +1115,7 @@ def nvidia_stats(gpus):
     return p
 
 
-def pc_stats(pc, cpu_watts, cpu_pct):
+def pc_stats(pc, cpu_watts, cpu_pct, net=(None, None)):
     """snap["pc"]: every figure is a number, or None when the probe had nothing."""
     mt, ma = _num(pc, "mem_total"), _num(pc, "mem_avail")
     mem_used = (mt - ma) * 1024 if mt is not None and ma is not None else None
@@ -1111,6 +1142,7 @@ def pc_stats(pc, cpu_watts, cpu_pct):
         "cpu_freq": _num(pc, "cpu_freq", 1e6) or None,
         "cpu_freq_max": _num(pc, "cpu_freq_max", 1e6) or None,
         "total_watts": total,
+        "net_rx": net[0], "net_tx": net[1],
     }
     p.update(pcie_info(pc))
     nv = nvidia_gpus(pc)
@@ -1169,7 +1201,9 @@ def poll_once(st, t0):
     tok = probe_tokens()
     agent = f_agent.result()
 
-    cpu_watts, cpu_pct, st["cpu"] = cpu_deltas(st.get("cpu"), pc, t0, 3 * st.get("interval", POLL_SECONDS))
+    prev_cpu, gap = st.get("cpu"), 3 * st.get("interval", POLL_SECONDS)
+    cpu_watts, cpu_pct, st["cpu"] = cpu_deltas(prev_cpu, pc, t0, gap)
+    net = net_rates(prev_cpu, st["cpu"], gap) if pc else (None, None)
 
     gen_rate = gen_age = gts = None
 
@@ -1239,7 +1273,7 @@ def poll_once(st, t0):
             "boot": boot_status()}
 
     if pc:
-        snap["pc"] = pc_stats(pc, cpu_watts, cpu_pct)
+        snap["pc"] = pc_stats(pc, cpu_watts, cpu_pct, net)
     if tok:
         c, ti, to, cr, cw, rz, ns = tok["tot"]
         snap["tokens"] = {
@@ -1264,7 +1298,8 @@ def poll_once(st, t0):
                   "gpu_power": p["power"], "cpu": p["cpu_pct"],
                   "tok_s": live_tok_s(snap) or 0,
                   "total_watts": p["total_watts"], "cpu_temp": p["cpu_temp"], "ram_pct": p["ram_pct"],
-                  "gpu_fan": p["fan"], "gpu_mem_temp": p["temp_mem"]}
+                  "gpu_fan": p["fan"], "gpu_mem_temp": p["temp_mem"],
+                  "net_rx": p.get("net_rx"), "net_tx": p.get("net_tx")}
         for g in (p.get("gpus") or [])[:_MAX_GPUS]:
             for k in _GPU_SERIES:
                 sample["gpu%d_%s" % (g["index"], k)] = g.get(k)

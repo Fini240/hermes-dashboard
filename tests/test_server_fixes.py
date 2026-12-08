@@ -140,6 +140,30 @@ class GateTests(unittest.TestCase):
         self.assertIsNone(self.allowed("DELETE", "api/chats/x", {"Host": "localhost"}))
 
 
+class NetRateTests(unittest.TestCase):
+    def st(self, rx, tx, ns, uptime=1000, os_="linux", wall=100.0):
+        pc = {"_os": os_, "uptime": str(uptime), "now_ns": str(ns), "net_rx": str(rx), "net_tx": str(tx)}
+        return dashboard.cpu_deltas(None, pc, wall, 6)[2]
+
+    def test_rate_from_pc_clock(self):
+        a = self.st(1_000_000, 500_000, 10_000_000_000)
+        b = self.st(9_000_000, 700_000, 12_000_000_000, wall=103.0)
+        self.assertEqual(dashboard.net_rates(a, b, 6), (4_000_000.0, 100_000.0))
+
+    def test_resets(self):
+        a = self.st(1_000_000, 500_000, 10_000_000_000)
+        self.assertEqual(dashboard.net_rates(None, a, 6), (None, None))
+        self.assertEqual(dashboard.net_rates(a, self.st(2, 2, 11_000_000_000, uptime=5, wall=101.0), 6), (None, None))
+        self.assertEqual(dashboard.net_rates(a, self.st(2_000_000, 600_000, 11_000_000_000, wall=120.0), 6), (None, None))
+        self.assertEqual(dashboard.net_rates(a, self.st(10, 600_000, 11_000_000_000, wall=101.0), 6), (None, 100_000.0))
+
+    def test_in_pc_stats_and_probe(self):
+        p = dashboard.pc_stats({"_os": "linux"}, None, None, (5.0, 6.0))
+        self.assertEqual((p["net_rx"], p["net_tx"]), (5.0, 6.0))
+        self.assertIsNone(dashboard.pc_stats({"_os": "linux"}, None, None)["net_rx"])
+        self.assertIn("net_rx=", dashboard.PROBE)
+
+
 class CpuDeltaTests(unittest.TestCase):
     def pc(self, energy, stat_total_idle, uptime=1000, os_="linux", now_ns=None):
         total, idle = stat_total_idle
