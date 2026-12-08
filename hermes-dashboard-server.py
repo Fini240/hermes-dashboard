@@ -19,6 +19,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import shlex
 import socket
 import sqlite3
@@ -1051,6 +1052,143 @@ def net_rates(prev, cur, max_gap):
     for a, b in zip(prev.get("net") or (None, None), cur.get("net") or (None, None)):
         out.append((b - a) / dt if a is not None and b is not None and b >= a else None)
     return tuple(out)
+
+
+# --- picture benchmark gallery (Bench tab) ----------------------------------------
+# A benchmark on the PC leaves <model>__<mode>[-a|-b].png and results.jsonl (one run per line) in one
+# folder. The page lists them; pictures come over ssh, as a small JPEG for the grid (made on the PC,
+# which has ImageMagick) or the PNG itself, and are kept on disk here by name and mtime.
+BENCH_DIR = os.environ.get("HERMES_BENCH_DIR", "")
+BENCH_CACHE = os.environ.get("HERMES_BENCH_CACHE",
+                             "/data/bench-cache" if os.path.isdir("/data") else os.path.expanduser("~/.hermes-dashboard/bench-cache"))
+_BENCH_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.png$")
+_bench_list = {"at": 0.0, "data": None}
+_bench_lock = threading.Lock()
+
+
+def bench_parse(out):
+    """The listing ssh printed: 'name|mtime|size' lines, a '---' line, then results.jsonl."""
+    imgs, results, part = [], [], 0
+    for line in out.splitlines():
+        if line == "---":
+            part = 1
+            continue
+        if part == 0:
+            n, _, rest = line.partition("|")
+            t, _, size = rest.partition("|")
+            if _BENCH_NAME.match(n) and t.isdigit():
+                imgs.append({"name": n, "mtime": int(t), "size": int(size) if size.isdigit() else None})
+        elif line.strip():
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(r, dict):
+                results.append(r)
+    imgs.sort(key=lambda i: i["name"])
+    return {"enabled": True, "online": True, "images": imgs, "results": results}
+
+
+def bench_list():
+    if not BENCH_DIR:
+        return {"enabled": False}
+    with _bench_lock:
+        if _bench_list["data"] is not None and time.time() - _bench_list["at"] < 8:
+            return _bench_list["data"]
+        d = shlex.quote(BENCH_DIR)
+        cmd = ("cd %s 2>/dev/null || exit 0; for f in *.png; do [ -f \"$f\" ] && stat -c '%%n|%%Y|%%s' \"$f\"; done; "
+               "echo ---; cat results.jsonl 2>/dev/null; true") % d
+        try:
+            r = subprocess.run(["ssh", *SSH_OPTS, "root@" + HOST, cmd], capture_output=True, text=True, timeout=15)
+            data = bench_parse(r.stdout) if r.returncode == 0 else {"enabled": True, "online": False}
+        except (subprocess.TimeoutExpired, OSError):
+            data = {"enabled": True, "online": False}
+        _bench_list.update(at=time.time(), data=data)
+        return data
+
+
+def bench_image(name, mtime, thumb, folder=None):
+    """(bytes, content type) of one benchmark (or, with folder, made) picture, or None."""
+    folder = folder or BENCH_DIR
+    if not folder or not _BENCH_NAME.match(name or "") or not str(mtime).isdigit():
+        return None
+    kind = "thumb" if thumb else "full"
+    path = os.path.join(BENCH_CACHE, "%s%s-%s-%s" % ("pic-" if folder != BENCH_DIR else "", kind, mtime,
+                                                      name[:-4] + (".jpg" if thumb else ".png")))
+    ctype = "image/jpeg" if thumb else "image/png"
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(), ctype
+    except OSError:
+        pass
+    src = shlex.quote(os.path.join(folder, name))
+    cmd = ("magick %s -resize 512x512 -strip -quality 82 jpg:-" % src) if thumb else ("cat %s" % src)
+    try:
+        r = subprocess.run(["ssh", *SSH_OPTS, "root@" + HOST, cmd], capture_output=True, timeout=30)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if r.returncode != 0 or not r.stdout:
+        return None
+    try:
+        os.makedirs(BENCH_CACHE, exist_ok=True)
+        with open(path + ".tmp", "wb") as fh:
+            fh.write(r.stdout)
+        os.replace(path + ".tmp", path)
+    except OSError:
+        pass
+    return r.stdout, ctype
+
+
+# --- making pictures (pc-setup/picgen on the PC) -------------------------------------
+PIC_DIR = os.environ.get("HERMES_PIC_DIR", "")      # picgen's output folder; empty = no picture maker
+_pic_cache = {"at": 0.0, "data": None}
+
+
+def _picgen(args, timeout=20):
+    try:
+        r = subprocess.run(["ssh", *SSH_OPTS, "root@" + HOST, "/usr/local/bin/picgen " + args],
+                           capture_output=True, text=True, timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def pic_state(fresh=False):
+    if not PIC_DIR:
+        return {"enabled": False}
+    if not fresh and _pic_cache["data"] is not None and time.time() - _pic_cache["at"] < 1.5:
+        return _pic_cache["data"]
+    out = _picgen("models; echo; echo ---; /usr/local/bin/picgen list")
+    data = {"enabled": True, "online": False}
+    if out:
+        a, _, b = out.partition("\n---\n")
+        try:
+            data = dict(json.loads(b), models=json.loads(a), enabled=True, online=True)
+        except ValueError:
+            pass
+    _pic_cache.update(at=time.time(), data=data)
+    return data
+
+
+def pic_start(req):
+    if not PIC_DIR:
+        return {"ok": False, "error": "Not set up here."}
+    keep = {k: req.get(k) for k in ("model", "prompt", "seed", "w", "h", "ref") if k in req}
+    b64 = base64.b64encode(json.dumps(keep).encode()).decode()
+    out = _picgen("start " + shlex.quote(b64), timeout=40)
+    _pic_cache["data"] = None
+    try:
+        return json.loads(out) if out else {"ok": False, "error": "The PC did not answer. Is it asleep?"}
+    except ValueError:
+        return {"ok": False, "error": "Unexpected answer from the PC."}
+
+
+def pic_cancel(job_id):
+    if not PIC_DIR or not re.match(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$", str(job_id or "")):
+        return {"ok": False}
+    _picgen("cancel " + job_id)
+    _pic_cache["data"] = None
+    return {"ok": True}
 
 
 # --- what is downloading ------------------------------------------------------
@@ -2294,6 +2432,27 @@ class Handler(BaseHTTPRequestHandler):
             return self._builder("GET", path, u.query, None)
         if path.startswith("api/video/"):
             return self._video("GET", path, u.query, None)
+        if path == "api/bench":
+            return self._send(200, bench_list())
+        if path == "api/pic":
+            mark_view()
+            return self._send(200, pic_state())
+        if path.startswith("api/bench/img/") or path.startswith("api/pic/img/"):
+            q = urllib.parse.parse_qs(u.query)
+            mine = path.startswith("api/pic/img/")
+            got = bench_image(urllib.parse.unquote(path.split("/img/", 1)[1]), (q.get("v") or [""])[0],
+                              (q.get("size") or [""])[0] == "thumb", PIC_DIR if mine else None)
+            if not got:
+                return self._err(404, "no such picture (or the PC is asleep)")
+            body, ctype = got
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "private, max-age=86400")   # the URL carries the mtime
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+            return
         if path == "api/chats":
             return self._send(200, chats_list())
         if path.startswith("api/chats/"):
@@ -2349,6 +2508,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._builder("POST", path, u.query, raw)
         if path.startswith("api/video/"):
             return self._video("POST", path, u.query, raw)
+        if path in ("api/pic", "api/pic/cancel"):
+            mark_view()
+            try:
+                req = json.loads(raw or b"{}")
+            except ValueError:
+                req = {}
+            if not isinstance(req, dict):
+                req = {}
+            return self._send(200, pic_start(req) if path == "api/pic" else pic_cancel(req.get("id")))
         if path in STRATA_PATHS or path.startswith("v1/"):
             return self._strata_path("POST", path, u.query, raw)
         if path.startswith("api/"):

@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Pictures from the dashboard: run one stable-diffusion.cpp job on the PC (09.12.2026).
+
+The dashboard calls this over ssh as root:
+  picgen models            installed models, as JSON
+  picgen start <b64 json>  {model, prompt, seed?, w?, h?, ref?} -> {"ok": true, "id": ...} or {"ok": false, "error": ...}
+  picgen list              the latest jobs with status and progress, as JSON
+  picgen cancel <id>
+The job itself runs as the desktop user in a transient unit (picgen-<id>), so a closed ssh does not
+kill it and the files belong to that user. Model arguments follow ~/ai-models/bench.py, the
+benchmark the defaults were picked from.
+"""
+import base64, glob, json, os, pwd, random, re, subprocess, sys, time
+
+USER = os.environ.get("PICGEN_USER", "user")
+HOME = pwd.getpwnam(USER).pw_dir
+SD = os.path.join(HOME, "sdcpp/build-cuda/bin/sd-cli")
+M = os.path.join(HOME, "ai-models/image")
+OUT = os.path.join(HOME, "ai-models/out")
+
+H3 = ["--llm", f"{M}/h3-image/qwen3vl_32b_minimax_h3-Q4_K_M.gguf",
+      "--vae", f"{M}/h3-image/vae/minimax_h3_image_vae_fp16.safetensors",
+      "--cfg-scale", "1.0", "--steps", "6", "--sampling-method", "euler", "--sigmas", "minimax-h3-image",
+      "--rng", "cpu", "--diffusion-fa", "--vae-tiling"]
+# Placement: the text encoder (and VAE) on GPU1, the diffusion model alone on GPU0. H3's 18 GB text encoder
+# fits no card, so its weights stay in RAM.
+TE_GPU1 = ["--backend", "diffusion=cuda0,te=cuda1,vae=cuda1"]
+MODELS = {
+    "z-image": {"label": "Z-Image Turbo", "note": "Fast, photo-real. About 20 s.",
+                "args": ["--diffusion-model", f"{M}/z-image/z_image_turbo-Q8_0.gguf",
+                         "--llm", f"{M}/z-image/Qwen3-4B-Instruct-2507-Q8_0.gguf",
+                         "--vae", f"{M}/z-image/ae.safetensors", "--cfg-scale", "1.0", "--steps", "8"] + TE_GPU1},
+    "flux3": {"label": "Flux-3 Klein", "note": "Good with text and layouts.",
+              "args": ["--diffusion-model", f"{M}/flux3-klein/flux3-image-klein-Q8_0.gguf",
+                       "--llm", f"{M}/flux3-klein/Qwen3VL-4B-Instruct-Q8_0.gguf",
+                       "--vae", f"{M}/flux3-klein/split_files/vae/flux2-vae.safetensors",
+                       "--cfg-scale", "1.0", "--steps", "16", "--sampling-method", "euler"] + TE_GPU1},
+    "h3-q4": {"label": "MiniMax H3 (Q4)", "note": "Biggest model, slow.",
+              "args": ["--diffusion-model", f"{M}/h3-image/minimax_h3_image_pruned-Q4_K_M.gguf"] + H3
+                      + TE_GPU1 + ["--params-backend", "te=cpu"]},
+    "h3-q8": {"label": "MiniMax H3 (Q8)", "note": "Like Q4, a little sharper, slower.",
+              "args": ["--diffusion-model", f"{M}/h3-image/minimax_h3_image_pruned-Q8_0.gguf"] + H3
+                      + TE_GPU1 + ["--params-backend", "te=cpu"]},
+    "qwen-edit": {"label": "Qwen Image Edit", "note": "Changes a picture you made here.", "edit": True,
+                  "args": ["--diffusion-model", f"{M}/qwen-edit/qwen-image-edit-2511-Q8_0.gguf",
+                           "--llm", f"{M}/qwen-edit/Qwen2.5-VL-7B-Instruct.Q8_0.gguf",
+                           "--llm_vision", f"{M}/qwen-edit/Qwen2.5-VL-7B-Instruct.mmproj-f16.gguf",
+                           "--vae", f"{M}/qwen-edit/split_files/vae/qwen_image_vae.safetensors",
+                           "--cfg-scale", "2.5", "--steps", "20", "--sampling-method", "euler",
+                           "--flow-shift", "3"] + TE_GPU1},
+}
+SIZES = {(1024, 1024), (1216, 832), (832, 1216)}
+ID = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$")
+
+
+def installed(m):
+    a = MODELS[m]["args"]
+    files = [a[i + 1] for i, x in enumerate(a) if x in ("--diffusion-model", "--llm", "--vae", "--llm_vision")]
+    return os.path.exists(SD) and all(os.path.exists(f) for f in files)
+
+
+def active(unit):
+    return subprocess.run(["systemctl", "is-active", "--quiet", unit]).returncode == 0
+
+
+def busy():
+    """Why the cards are not free, or None."""
+    if active("picbench.service"):
+        return "The picture benchmark is running. Try again when it is done."
+    if any(active(u) for u in running_units()):
+        return "A picture is already being made."
+    try:
+        p = subprocess.run(["/usr/local/bin/llm-engine", "probe"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        p = ""
+    if re.search(r"^engine_strata=(active|activating)$", p, re.M):
+        return "Strata is using the graphics cards. Stop it under Manage first."
+    if re.search(r"^engine_h3=(active|activating)$", p, re.M):
+        return "The video engine is using the graphics cards."
+    return None
+
+
+def running_units():
+    o = subprocess.run(["systemctl", "list-units", "--no-legend", "--plain", "picgen-*"], capture_output=True, text=True).stdout
+    return [l.split()[0] for l in o.splitlines() if l.strip()]
+
+
+def jpath(i, ext):
+    return os.path.join(OUT, i + ext)
+
+
+def save(job):
+    with open(jpath(job["id"], ".json.tmp"), "w") as f:
+        json.dump(job, f)
+    os.replace(jpath(job["id"], ".json.tmp"), jpath(job["id"], ".json"))
+
+
+def own(path):
+    pw = pwd.getpwnam(USER)
+    try:
+        os.chown(path, pw.pw_uid, pw.pw_gid)
+    except OSError:
+        pass
+
+
+def start(b64):
+    try:
+        req = json.loads(base64.b64decode(b64))
+    except ValueError:
+        return {"ok": False, "error": "bad request"}
+    m = req.get("model")
+    if m not in MODELS or not installed(m):
+        return {"ok": False, "error": "That model is not installed."}
+    prompt = str(req.get("prompt") or "").strip()[:2000]
+    if not prompt:
+        return {"ok": False, "error": "Write what the picture should show."}
+    w, h = int(req.get("w") or 1024), int(req.get("h") or 1024)
+    if (w, h) not in SIZES:
+        w, h = 1024, 1024
+    ref = req.get("ref") or ""
+    if MODELS[m].get("edit"):
+        if not ID.match(ref) or not os.path.exists(jpath(ref, ".png")):
+            return {"ok": False, "error": "Pick the picture to change first."}
+    else:
+        ref = ""
+    seed = req.get("seed")
+    seed = int(seed) if str(seed).lstrip("-").isdigit() and int(seed) >= 0 else random.randint(0, 2**31 - 1)
+    why = busy()
+    if why:
+        return {"ok": False, "error": why}
+    os.makedirs(OUT, exist_ok=True)
+    own(OUT)
+    i = time.strftime("%Y%m%d-%H%M%S") + "-%04x" % random.getrandbits(16)
+    job = {"id": i, "model": m, "label": MODELS[m]["label"], "prompt": prompt, "seed": seed, "w": w, "h": h,
+           "ref": ref, "status": "queued", "created": time.time()}
+    save(job)
+    own(jpath(i, ".json"))
+    r = subprocess.run(["systemd-run", "--quiet", "--collect", "--unit", "picgen-" + i, "--uid", USER,
+                        "--setenv", "HOME=" + HOME, sys.argv[0], "run", i], capture_output=True, text=True)
+    if r.returncode != 0:
+        job.update(status="error", error=(r.stderr or "could not start")[-300:])
+        save(job)
+        return {"ok": False, "error": "Could not start the job."}
+    return {"ok": True, "id": i}
+
+
+def run(i):
+    with open(jpath(i, ".json")) as f:
+        job = json.load(f)
+    args = [SD, "-W", str(job["w"]), "-H", str(job["h"]), "--seed", str(job["seed"]), "-o", jpath(i, ".png"),
+            "-p", job["prompt"]] + MODELS[job["model"]]["args"]
+    if job.get("ref"):
+        args += ["-r", jpath(job["ref"], ".png")]
+    job.update(status="running", started=time.time())
+    save(job)
+    with open(jpath(i, ".log"), "w") as log:
+        rc = subprocess.run(args, stdout=log, stderr=subprocess.STDOUT).returncode
+    job["finished"] = time.time()
+    if rc == 0 and os.path.exists(jpath(i, ".png")):
+        job["status"] = "done"
+    else:
+        job.update(status="error", error=tail(i))
+    save(job)
+
+
+def tail(i):
+    try:
+        t = open(jpath(i, ".log"), errors="replace").read().replace("\r", "\n")
+    except OSError:
+        return "no log"
+    lines = [l for l in t.splitlines() if l.strip() and "|" not in l[:4]]
+    return "\n".join(lines[-4:])[-400:]
+
+
+def progress(i):
+    """(phase, step, steps) from sd-cli's log."""
+    try:
+        t = open(jpath(i, ".log"), errors="replace").read().replace("\r", "\n")
+    except OSError:
+        return "starting", None, None
+    if "vae_decode" in t or "decode_first_stage" in t:
+        return "finishing", None, None
+    k = t.rfind("sampling started")
+    if k >= 0:
+        steps = re.findall(r"\|\s*(\d+)/(\d+) - [0-9.]+s/it", t[k:])
+        if steps:
+            return "drawing", int(steps[-1][0]), int(steps[-1][1])
+        return "drawing", 0, None
+    return "loading", None, None
+
+
+def listing():
+    jobs = []
+    for p in sorted(glob.glob(os.path.join(OUT, "*.json")), reverse=True)[:40]:
+        try:
+            with open(p) as f:
+                j = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if j.get("status") in ("queued", "running"):
+            if not active("picgen-%s.service" % j["id"]) and time.time() - j.get("created", 0) > 20:
+                j.update(status="error", error=j.get("error") or "stopped")
+            else:
+                j["phase"], j["step"], j["steps"] = progress(j["id"])
+        if j.get("status") == "done":
+            try:
+                j["mtime"] = int(os.path.getmtime(jpath(j["id"], ".png")))
+            except OSError:
+                j["status"] = "error"
+        jobs.append(j)
+    return {"jobs": jobs, "busy": busy()}
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "models":
+        out = [{"id": k, "label": v["label"], "note": v["note"], "edit": bool(v.get("edit"))}
+               for k, v in MODELS.items() if installed(k)]
+    elif cmd == "start" and len(sys.argv) > 2:
+        out = start(sys.argv[2])
+    elif cmd == "list":
+        out = listing()
+    elif cmd == "cancel" and len(sys.argv) > 2 and ID.match(sys.argv[2]):
+        subprocess.run(["systemctl", "stop", "picgen-%s.service" % sys.argv[2]])
+        out = {"ok": True}
+    elif cmd == "run" and len(sys.argv) > 2 and ID.match(sys.argv[2]):
+        return run(sys.argv[2])
+    else:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+    print(json.dumps(out))
+
+
+if __name__ == "__main__":
+    main()

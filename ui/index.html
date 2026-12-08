@@ -50,6 +50,8 @@
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-activity"/></svg>Monitor</button>
     <button class="st-tab" role="tab" id="tab-btn-video" aria-controls="view-video" aria-selected="false" data-tab="video">
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-film"/></svg>Studio</button>
+    <button class="st-tab" role="tab" id="tab-btn-pictures" aria-controls="view-pictures" aria-selected="false" data-tab="pictures" hidden>
+      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-image"/></svg>Pictures</button>
     <button class="st-tab" role="tab" id="tab-btn-about" aria-controls="view-about" aria-selected="false" data-tab="about">
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-info"/></svg>About</button>
     <button class="st-tab" role="tab" id="tab-btn-manage" aria-controls="view-manage" aria-selected="false" data-tab="manage">
@@ -212,6 +214,11 @@
     <div class="vid" id="vid"></div>
   </section>
 
+  <!-- ============================ Pictures (dashboard addition: stable-diffusion.cpp on the PC) ============================ -->
+  <section class="view view--pictures" id="view-pictures" role="tabpanel" aria-labelledby="tab-btn-pictures" hidden>
+    <div class="pic" id="pic"></div>
+  </section>
+
   <!-- ============================ Manage (dashboard addition) ============================ -->
   <section class="view view--manage" id="view-manage" role="tabpanel" aria-labelledby="tab-btn-manage" hidden>
     <div class="manage" id="manage"></div>
@@ -278,5 +285,6 @@
 <script src="web/mobile.js"></script>
 <script src="web/voice.js"></script>
 <script src="web/video.js"></script>
+<script src="web/pictures.js"></script>
 </body>
 </html>
