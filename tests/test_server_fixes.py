@@ -164,6 +164,44 @@ class NetRateTests(unittest.TestCase):
         self.assertIn("net_rx=", dashboard.PROBE)
 
 
+class DownloadTests(unittest.TestCase):
+    CMD = "\x1f".join(["/v/bin/python3", "/v/bin/hf", "download", "leejet/flux-3-image-klein-GGUF",
+                         "flux3-image-klein-Q8_0.gguf", "--local-dir", "/m/flux3-klein"])
+
+    def test_hf_args(self):
+        a = dashboard.hf_args(self.CMD)
+        self.assertEqual((a["repo"], a["files"], a["rev"], a["type"]),
+                         ("leejet/flux-3-image-klein-GGUF", ["flux3-image-klein-Q8_0.gguf"], "main", "model"))
+        a = dashboard.hf_args("hf\x1fdownload\x1fo/r\x1f--repo-type=dataset\x1f--include\x1f*.gguf\x1f*.json\x1f--revision\x1fv2")
+        self.assertEqual((a["repo"], a["files"], a["rev"], a["type"]), ("o/r", [], "v2", "dataset"))
+        self.assertIsNone(dashboard.hf_args("python3\x1fother"))
+
+    def test_progress_rate_eta(self):
+        size = lambda *a: 4_000_000_000
+        pc1 = {"dl_hf_7": "1000000000|" + self.CMD, "rxproc_7": "hf|5000000000", "rxproc_9": "sshd-session|9"}
+        l, st = dashboard.downloads(pc1, None, 100.0, size)
+        self.assertEqual((l[0]["name"], l[0]["done"], l[0]["total"], l[0]["rate"]),
+                         ("flux3-image-klein-Q8_0.gguf", 1_000_000_000, 4_000_000_000, None))
+        pc2 = {"dl_hf_7": "1020000000|" + self.CMD, "rxproc_7": "hf|5020000000"}
+        l, st = dashboard.downloads(pc2, st, 102.0, size)
+        self.assertEqual(l[0]["rate"], 10_000_000.0)                # from the process's own traffic
+        self.assertAlmostEqual(l[0]["eta"], 298.0)
+
+    def test_steam_pacman_other(self):
+        pc1 = {"dl_steam_730": "100|1000|Counter-Strike 2", "dl_pacman": "500|3", "rxproc_5": "pacman|0",
+               "rxproc_6": "chrome|0", "rxproc_8": "steamwebhelper|0"}
+        _, st = dashboard.downloads(pc1, None, 100.0, lambda *a: None)
+        pc2 = {"dl_steam_730": "300|1000|Counter-Strike 2", "dl_pacman": "900|3", "rxproc_5": "pacman|4000000",
+               "rxproc_6": "chrome|2000000", "rxproc_8": "steamwebhelper|9000000"}
+        l, _ = dashboard.downloads(pc2, st, 102.0, lambda *a: None)
+        by = {d["kind"]: d for d in l}
+        self.assertEqual(by["steam"]["rate"], 100.0)                # Steam's own counters
+        self.assertEqual(by["pacman"]["rate"], 2_000_000.0)
+        self.assertEqual(by["pacman"]["detail"], "3 packages")
+        self.assertEqual(by["other"]["name"], "chrome")              # Steam's helper is counted under Steam
+        self.assertEqual(len(l), 3)
+
+
 class CpuDeltaTests(unittest.TestCase):
     def pc(self, energy, stat_total_idle, uptime=1000, os_="linux", now_ns=None):
         total, idle = stat_total_idle

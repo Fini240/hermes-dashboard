@@ -205,3 +205,14 @@ main { flex: 1; min-height: 0; display: flex; }
   .facts { grid-template-columns: 1fr; gap: 2px; }
   .facts dd { margin-bottom: var(--st-s-2); }
 }
+/* the Network card's downloads: name and percent, a thin bar, then size, speed and time left */
+.net-dl { display: flex; flex-direction: column; gap: var(--st-s-2); }
+.net-dl:empty { display: none; }
+.net-dl__item { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.net-dl__head { display: flex; justify-content: space-between; gap: var(--st-s-2); font-size: var(--st-fs-xs); font-weight: var(--st-fw-medium); color: var(--st-ink); }
+.net-dl__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.net-dl__pct { font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.net-dl__bar { height: 6px; }
+.net-dl__meta .nw { white-space: nowrap; }
+.net-dl__meta { font-size: var(--st-fs-xs); color: var(--st-ink-muted); font-variant-numeric: tabular-nums; }
+

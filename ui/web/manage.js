@@ -622,6 +622,8 @@
           <path class="area" fill="currentColor" opacity=".12"/><path class="line" fill="none" stroke="currentColor"
           stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg></div></div>`);
     }
+    // the Network card's list of running downloads, between its sub-line and its graph
+    if ($("ms-net") && !$("mdl-net")) $("ms-net").insertAdjacentHTML("afterend", `<div class="net-dl" id="mdl-net"></div>`);
     const pw = cardEl("power"); if (pw) { const l = pw.querySelector(".st-metric__label"); if (l) l.lastChild.textContent = "GPU power"; }
   }
   // While no model is running, Speed has nothing to say, so Network takes its place (its slot in the GPU row);
@@ -658,7 +660,7 @@
     const p = s && s.online ? s.pc : null;
     if (!p) {                                       // asleep, starting or unreachable: nothing to show, nothing to keep
       for (const k of Object.keys(EXTRA)) { setVal(k, null, "", ""); H[k] = []; spark(k, []); }
-      H.netUp = []; netSpark([], [], 1);
+      H.netUp = []; netSpark([], [], 1); paintDownloads([]);
       return;
     }
     const hw = (m && m.hardware) || {}, hist = (m && m.history) || {};
@@ -688,6 +690,7 @@
     setVal("net", p.net_rx != null ? rate(p.net_rx)[0] : null, p.net_rx != null ? rate(p.net_rx)[1] : "",
            p.net_rx == null && p.net_tx == null ? "" : [`↓ ${rate(p.net_rx).join(" ")}`, `↑ ${rate(p.net_tx).join(" ")}`]);
     push("net", p.net_rx); push("netUp", p.net_tx);
+    paintDownloads(p.downloads || []);
     for (const [k, x] of Object.entries(EXTRA)) {
       if (k === "net") { netSpark(hist.net_rx, hist.net_tx, x.max); continue; }
       const server = hist[SERIES[k]];
@@ -699,6 +702,25 @@
     if (b == null) return ["–", ""];
     if (b < 1e6) return [fmt(b / 1e3, b < 1e4 ? 1 : 0), "KB/s"];
     return [fmt(b / 1e6, b < 1e7 ? 1 : 0), "MB/s"];
+  }
+  // What is downloading: a bar when the total is known (Hugging Face, Steam), otherwise how much so far.
+  const DL_KIND = {hf: "Hugging Face", steam: "Steam", pacman: "pacman", other: ""};
+  const size = (b) => (b == null ? "–" : b >= 1e9 ? `${fmt(b / 1e9, 1)} GB` : `${fmt(b / 1e6, b < 1e7 ? 1 : 0)} MB`);
+  const left = (s) => (s == null ? "" : s < 60 ? "under a minute left" : s < 3600 ? `${Math.round(s / 60)} min left`
+    : `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min left`);
+  function paintDownloads(list) {
+    const el = $("mdl-net"); if (!el) return;
+    const h = list.map((d) => {
+      const pct = d.total ? Math.max(0, Math.min(100, (100 * d.done) / d.total)) : null;
+      const meta = [d.kind === "other" ? "" : (d.kind === "pacman" ? d.detail : DL_KIND[d.kind]),
+        d.total ? `${size(d.done)} / ${size(d.total)}` : d.done != null ? `${size(d.done)} so far` : "",
+        d.rate != null ? rate(d.rate).join(" ") : "", left(d.eta)];
+      return `<div class="net-dl__item" title="${esc(d.detail || d.name)}"><div class="net-dl__head">` +
+        `<span class="net-dl__name">${esc(d.name)}</span>${pct != null ? `<span class="net-dl__pct">${fmt(pct, pct < 10 ? 1 : 0)}%</span>` : ""}</div>` +
+        (pct != null ? `<div class="st-progress net-dl__bar"><div class="st-progress__bar" style="width:${pct.toFixed(1)}%"></div></div>` : "") +
+        `<div class="net-dl__meta">${D().subHtml(meta)}</div></div>`;
+    }).join("");
+    if (el.dataset.h !== h) { el.innerHTML = h; el.dataset.h = h; }
   }
   function netSpark(down, up, max) {
     const svg = $("sp-net"); if (!svg || !D()) return;

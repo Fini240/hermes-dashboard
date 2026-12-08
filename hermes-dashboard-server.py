@@ -169,6 +169,36 @@ for _i in /sys/class/net/*; do
 done
 echo "net_rx=$_rx"
 echo "net_tx=$_tx"
+# What is downloading. Known downloaders report how far they are (dl_* lines);
+# the server adds totals and speed. hf (Hugging Face CLI): bytes in the partial
+# files it holds open, plus its command line for repo and file names.
+for _p in $(pgrep -f 'bin/hf download|huggingface-cli download' 2>/dev/null); do
+  _d=0
+  for _f in $(for _x in /proc/$_p/fd/*; do readlink "$_x"; done 2>/dev/null | grep '\.incomplete$' | sort -u); do
+    _d=$((_d + $(stat -c %s "$_f" 2>/dev/null || echo 0)))
+  done
+  echo "dl_hf_$_p=$_d|$(tr '\0' '\037' < /proc/$_p/cmdline 2>/dev/null)"
+done
+# Steam keeps its own counters in each game's manifest; only titles whose update
+# is running (StateFlags 256/1024, not paused 512) and not yet complete.
+for _m in $(sed -n 's/.*"path"[[:space:]]*"\(.*\)".*/\1/p' /home/*/.local/share/Steam/steamapps/libraryfolders.vdf 2>/dev/null | sort -u); do
+  for _a in "$_m"/steamapps/appmanifest_*.acf; do
+    [ -r "$_a" ] && awk -F'"' -v id="${_a##*_}" '$2=="name"&&!n{n=$4} $2=="StateFlags"{f=$4} $2=="BytesToDownload"{t=$4} $2=="BytesDownloaded"{d=$4}
+      END{ if(t+0>0 && d+0<t+0 && (int(f/256)%2 || int(f/1024)%2) && !(int(f/512)%2)) { sub(/\.acf$/,"",id); print "dl_steam_" id "=" d "|" t "|" n } }' "$_a"
+  done
+done
+# pacman: what has arrived so far (it does not tell the total in advance)
+if pgrep -x pacman >/dev/null 2>&1; then
+  _n=0; _d=0
+  for _f in /var/cache/pacman/pkg/*.part; do [ -f "$_f" ] || continue; _n=$((_n+1)); _d=$((_d + $(stat -c %s "$_f"))); done
+  [ $_n -gt 0 ] && echo "dl_pacman=$_d|$_n"
+fi
+# Which program receives the most: per process, the bytes its open TCP
+# connections have received (the server turns two probes into a rate).
+ss -tnpiH state established 2>/dev/null | awk '
+  /users:\(\(/ { u=$0; sub(/.*users:\(\("/,"",u); split(u,a,"\""); nm=a[1]; pid=u; sub(/.*pid=/,"",pid); sub(/[^0-9].*/,"",pid); next }
+  /bytes_received:/ { b=$0; sub(/.*bytes_received:/,"",b); sub(/ .*/,"",b); if(pid!=""){ r[pid]+=b; nmof[pid]=nm }; pid="" }
+  END { for(p in r) if(r[p]>1048576) print "rxproc_" p "=" nmof[p] "|" r[p] }'
 echo "cpu_model=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ *//')"
 echo "ncpu=$(nproc)"
 echo "load=$(cut -d' ' -f1 /proc/loadavg)"
@@ -1023,6 +1053,145 @@ def net_rates(prev, cur, max_gap):
     return tuple(out)
 
 
+# --- what is downloading ------------------------------------------------------
+
+_HF_FLAGS_WITH_VALUE = {"--local-dir", "--revision", "--repo-type", "--cache-dir", "--token", "--max-workers"}
+
+
+def hf_args(cmdline):
+    """repo, files, revision and repo type from an `hf download` command line (args split by \x1f)."""
+    a = [x for x in (cmdline or "").split("\x1f") if x]
+    try:
+        a = a[a.index("download") + 1:]
+    except ValueError:
+        return None
+    pos, opt, i = [], {}, 0
+    while i < len(a):
+        x = a[i]
+        if x.startswith("--"):
+            k, eq, v = x.partition("=")
+            if eq:
+                opt[k] = v
+            elif k in _HF_FLAGS_WITH_VALUE and i + 1 < len(a):
+                opt[k] = a[i + 1]; i += 1
+            elif k in ("--include", "--exclude"):
+                while i + 1 < len(a) and not a[i + 1].startswith("--"):
+                    i += 1
+        else:
+            pos.append(x)
+        i += 1
+    if not pos:
+        return None
+    return {"repo": pos[0], "files": pos[1:], "rev": opt.get("--revision", "main"),
+            "type": opt.get("--repo-type", "model")}
+
+
+_hf_sizes = {}      # (type, repo, rev, file) -> (size or None, when asked)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def hf_size(kind, repo, rev, name):
+    """A Hugging Face file's full size: the Hub's resolve URL answers a HEAD with it
+    (X-Linked-Size on the redirect to the CDN, Content-Length for small files).
+    Cached; a failed lookup is retried after 10 minutes."""
+    key = (kind, repo, rev, name)
+    hit = _hf_sizes.get(key)
+    if hit and (hit[0] is not None or time.time() - hit[1] < 600):
+        return hit[0]
+    pre = {"dataset": "datasets/", "space": "spaces/"}.get(kind, "")
+    url = "https://huggingface.co/%s%s/resolve/%s/%s" % (
+        pre, urllib.parse.quote(repo), urllib.parse.quote(rev, safe=""), urllib.parse.quote(name))
+    size = None
+    try:
+        opener = urllib.request.build_opener(_NoRedirect)
+        req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "hermes-dashboard"})
+        try:
+            r = opener.open(req, timeout=4)
+            h = r.headers
+        except urllib.error.HTTPError as e:
+            h = e.headers if 300 <= e.code < 400 else None
+        if h is not None:
+            v = h.get("X-Linked-Size") or h.get("Content-Length")
+            size = int(v) if v and v.isdigit() and int(v) > 0 else None
+    except (OSError, ValueError):
+        size = None
+    _hf_sizes[key] = (size, time.time())
+    return size
+
+
+def downloads(pc, prev, now, size_of=hf_size):
+    """The downloads the probe found, newest numbers first. Returns (list, state for next time).
+
+    Each: kind (hf|steam|pacman|other), name, detail, done and total bytes (total None = unknown),
+    rate in bytes/s and eta in seconds (None until two probes agree). hf and pacman take their rate
+    from the process's own network traffic, which is smooth; Steam from its counters.
+    """
+    prev = prev or {}
+    rx_prev = prev.get("rx") or {}
+    done_prev = prev.get("done") or {}
+    dt_ok = lambda t0: t0 is not None and 0 < now - t0 <= 30
+    rx = {}
+    for k, v in pc.items():
+        if k.startswith("rxproc_"):
+            nm, _, b = v.partition("|")
+            if b.isdigit():
+                rx[k[7:]] = (nm, int(b))
+    rx_rate = {}
+    for pid, (nm, b) in rx.items():
+        p = rx_prev.get(pid)
+        if p and p[0] == nm and b >= p[1] and dt_ok(prev.get("t")):
+            rx_rate[pid] = (b - p[1]) / (now - prev["t"])
+    out, done_now, covered = [], {}, set()
+    for k, v in pc.items():
+        d = None
+        if k.startswith("dl_hf_"):
+            pid = k[6:]
+            got, _, cmd = v.partition("|")
+            args = hf_args(cmd)
+            if not args or not got.isdigit():
+                continue
+            files = args["files"]
+            total = size_of(args["type"], args["repo"], args["rev"], files[0]) if len(files) == 1 else None
+            name = files[0].rsplit("/", 1)[-1] if len(files) == 1 else args["repo"]
+            d = {"kind": "hf", "name": name, "detail": args["repo"], "done": int(got), "total": total,
+                 "rate": rx_rate.get(pid)}
+            covered.add(pid)
+        elif k.startswith("dl_steam_"):
+            parts = v.split("|", 2)
+            if len(parts) < 3 or not (parts[0].isdigit() and parts[1].isdigit()):
+                continue
+            d = {"kind": "steam", "name": parts[2] or "Steam app " + k[9:], "detail": "Steam",
+                 "done": int(parts[0]), "total": int(parts[1]) or None, "rate": None}
+            covered.update(p for p, (nm, _) in rx.items() if nm.startswith("steam"))
+        elif k == "dl_pacman":
+            got, _, n = v.partition("|")
+            if not got.isdigit():
+                continue
+            d = {"kind": "pacman", "name": "System update", "detail": "%s package%s" % (n, "" if n == "1" else "s"),
+                 "done": int(got), "total": None,
+                 "rate": sum(r for p, r in rx_rate.items() if rx[p][0] == "pacman") or None}
+            covered.update(p for p, (nm, _) in rx.items() if nm == "pacman")
+        if d is None:
+            continue
+        done_now[k] = d["done"]
+        if d["rate"] is None and k in done_prev and dt_ok(prev.get("t")) and d["done"] >= done_prev[k]:
+            d["rate"] = (d["done"] - done_prev[k]) / (now - prev["t"])
+        d["eta"] = ((d["total"] - d["done"]) / d["rate"]
+                    if d["total"] and d["rate"] and d["rate"] > 1024 and d["done"] < d["total"] else None)
+        out.append(d)
+    # Busy receivers no downloader above accounts for (a browser, wget, a game launcher): name and speed.
+    for pid, r in rx_rate.items():
+        if pid not in covered and r >= 256 * 1024 and rx[pid][0] not in ("sshd-session", "sshd"):
+            out.append({"kind": "other", "name": rx[pid][0], "detail": "", "done": None, "total": None,
+                        "rate": r, "eta": None})
+    out.sort(key=lambda d: -(d["rate"] or 0))
+    return out[:4], {"t": now, "rx": rx, "done": done_now}
+
+
 def gpu_temps(pc):
     """(junction, mem, edge, junction crit) in °C from the labelled hwmon sensors.
 
@@ -1274,6 +1443,11 @@ def poll_once(st, t0):
 
     if pc:
         snap["pc"] = pc_stats(pc, cpu_watts, cpu_pct, net)
+        try:
+            snap["pc"]["downloads"], st["dl"] = downloads(pc, st.get("dl"), t0)
+        except Exception:                      # never let this cost the rest of the snapshot
+            traceback.print_exc()
+            snap["pc"]["downloads"] = []
     if tok:
         c, ti, to, cr, cw, rz, ns = tok["tot"]
         snap["tokens"] = {
