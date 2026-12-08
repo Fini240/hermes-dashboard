@@ -652,7 +652,8 @@
     const W = (w) => (w == null ? null : `${fmt(w)} W`);
     // an estimate (CPU package + GPU board + a fixed rest): "est." sits with the unit, not alone on a line
     setVal("sysw", p.total_watts != null ? fmt(p.total_watts) : null, "W est.",
-           p.total_watts == null ? "" : [p.cpu_watts != null ? `CPU ${W(p.cpu_watts)}` : "", p.power != null ? `GPU ${W(p.power)}` : ""]);
+           p.total_watts == null ? "" : [p.cpu_watts != null ? `CPU ${W(p.cpu_watts)}` : "", p.power != null ? ((p.gpus || []).length > 1   // several cards: each card's draw, so it is clear all are counted
+             ? `GPUs ${p.gpus.map((g) => (g.power == null ? "–" : fmt(g.power))).join(" + ")} W` : `GPU ${W(p.power)}`) : ""]);
     push("sysw", p.total_watts);
     const peak = p.cpu_freq_max, avg = p.cpu_freq;
     setVal("cputemp", p.cpu_temp != null ? fmt(p.cpu_temp) : null, "°C", [
