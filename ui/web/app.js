@@ -1396,6 +1396,7 @@ window.dash = {
   paintEmpty, goTo, TEMP_BANDS,
   setStats(s) {
     stats = s; statsAt = s ? Date.now() : statsAt;
+    window.dispatchEvent(new CustomEvent("dash:stats", {detail: s}));     // pictures.js: what is being drawn
     if (s && s.video === false) { $("tab-btn-video").hidden = true; if (tab === "video") goTo("chat"); }
     updatePill();
     if (tab === "monitor" && !lastMetrics) render(null);     // the status bar follows the pill

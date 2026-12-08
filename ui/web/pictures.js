@@ -70,6 +70,20 @@
 .pic-strip button span{position:absolute;left:3px;bottom:2px;font-size:10px;font-weight:700;color:#fff;text-shadow:0 1px 2px #000}
 .pic-strip button[aria-pressed="true"]{border-color:var(--st-accent)}
 @media (max-width:700px){.pic-step-model{grid-template-columns:minmax(0,1fr)}}
+.pic-now-row{display:flex;flex-direction:column;gap:8px;padding:var(--st-s-2) 0}
+.pic-now-bar{display:grid;grid-template-columns:7em minmax(0,1fr) 10em;gap:var(--st-s-3);align-items:center;font-size:var(--st-fs-xs);color:var(--st-ink-soft)}
+.pic-thumb--wait .pic-now-bar{grid-template-columns:1fr;gap:4px}
+@media (max-width:600px){.pic-now-bar{grid-template-columns:6em minmax(0,1fr)}.pic-now-bar .muted{grid-column:2}}
+/* the big view: a picture over the page, click beside it or Esc to close, arrows for the next one */
+.pic-lb{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.82);padding:4vh 4vw}
+.pic-lb[hidden]{display:none}
+.pic-lb figure{margin:0;display:flex;flex-direction:column;align-items:center;gap:10px;max-width:100%;max-height:100%}
+.pic-lb img{max-width:92vw;max-height:84vh;object-fit:contain;border-radius:var(--st-r-md);box-shadow:0 20px 60px rgba(0,0,0,.5);background:#111}
+.pic-lb figcaption{color:#e8e8e8;font-size:var(--st-fs-sm);text-align:center;max-width:80ch}
+.pic-lb button{position:absolute;top:50%;transform:translateY(-50%);width:48px;height:48px;border-radius:50%;border:0;background:rgba(255,255,255,.14);color:#fff;font-size:26px;line-height:1;cursor:pointer}
+.pic-lb button:hover{background:rgba(255,255,255,.26)}
+.pic-lb .prev{left:2vw}.pic-lb .next{right:2vw}
+.pic-lb .close{top:3vh;right:2vw;transform:none;font-size:22px;width:40px;height:40px}
 .pic-model-h{font-size:var(--st-fs-md);font-weight:700;margin:var(--st-s-2) 0 0}
 @media (max-width:860px){.pic-top{grid-template-columns:minmax(0,1fr)}.pic{padding:var(--st-s-4)}}
 @media (max-width:600px){.pic-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -80,7 +94,7 @@
   const SIZES = [["Square", 1024, 1024], ["Landscape", 1216, 832], ["Portrait", 832, 1216]];
   const PHASE = {starting: "Starting", loading: "Loading the model", drawing: "Drawing", finishing: "Finishing"};
 
-  let pic = null, bench = null, built = false;
+  let pic = null, bench = null, built = false, drawing = [];
   let model = store.get("pic.model", "z-image"), size = +store.get("pic.size", 0) || 0, ref = "";
   let picTimer = 0, benchTimer = 0, sending = false;
   const visible = () => $("view-pictures") && !$("view-pictures").hidden;
@@ -97,6 +111,10 @@
     built = true;
     document.head.insertAdjacentHTML("beforeend", `<style>${css}</style>`);
     $("pic").innerHTML = `
+      <div class="st-card" id="pic-now" hidden>
+        <span class="card-title">Drawing now</span>
+        <div id="pic-now-rows"></div>
+      </div>
       <div class="pic-top" id="pic-make-wrap">
         <div class="st-card" id="pic-form">
           <span class="card-title">Make a picture</span>
@@ -244,15 +262,36 @@
     picTimer = setTimeout(loadPic, !visible() ? 60000 : running ? 2000 : 10000);
   }
 
+  // ---- what sd-cli is drawing right now (from /api/stats, the same as the Monitor's status card)
+  const modeOf = (tag) => (tag || "").split("__")[1] || "";
+  const barsHtml = (j) => [["Text encoder", j.te], ["Image", j.image]].map(([l, b]) => `<div class="pic-now-bar"><span>${l}</span>
+    <div class="st-progress"><div class="st-progress__bar" style="width:${Math.max(0, Math.min(100, b.pct || 0))}%"></div></div><span class="muted">${esc(b.note || "")}</span></div>`).join("");
+  function paintNow() {
+    const list = drawing.filter((j) => j.source === "benchmark");     // your own pictures show in their own card
+    $("pic-now").hidden = !list.length;
+    const h = list.map((j) => {
+      const md = modeOf(j.tag).replace(/-[ab]$/, "");
+      return `<div class="pic-now-row"><div class="pic-cap"><b>Benchmark · ${esc(j.model)}</b>${md ? ` · ${esc(MODES[md] || md)}` : ""} · ${secs(j.elapsed)} so far</div>${barsHtml(j)}</div>`;
+    }).join("");
+    if ($("pic-now-rows").dataset.h !== h) { $("pic-now-rows").innerHTML = h; $("pic-now-rows").dataset.h = h; }
+  }
+  window.addEventListener("dash:stats", (e) => {
+    const s = e.detail;
+    drawing = (s && s.online !== false && s.pc && s.pc.pictures) || [];
+    if (built) { paintNow(); paintBench(); }
+  });
+
   // ---- benchmark
   function paintBench() {
     // "row" runs are not real in this sd.cpp build (it falls back to the layer split), so they are left out
     const fake = (m) => m === "row";
     const imgs = ((bench && bench.images) || []).filter((i) => !fake((i.name.slice(0, -4).split("__")[1] || "").replace(/-[ab]$/, "")));
     const res = ((bench && bench.results) || []).filter((r) => !fake(r.mode));
-    $("pic-bench").hidden = !(bench && bench.enabled && (imgs.length || res.length));
+    $("pic-bench").hidden = !(bench && bench.enabled && (imgs.length || res.length || drawing.length));
     if ($("pic-bench").hidden) return;
-    const models = [...new Set(res.map((r) => r.model).concat(imgs.map((i) => i.name.split("__")[0])))];
+    const live = drawing.filter((j) => j.source === "benchmark" && j.tag);
+    const norm = (t) => (/__parallel-[ab]$/.test(t) ? t.replace(/-[ab]$/, "") : t);
+    const models = [...new Set(res.map((r) => r.model).concat(imgs.map((i) => i.name.split("__")[0]), live.map((j) => j.tag.split("__")[0])))];
     const byTag = {};
     for (const r of res) byTag[r.tag || `${r.model}__${r.mode}`] = r;     // a re-run replaces the older line
     const modes = MODE_ORDER.filter((m) => res.some((r) => r.mode === m)).concat([...new Set(res.map((r) => r.mode))].filter((m) => !MODE_ORDER.includes(m)));
@@ -271,15 +310,18 @@
     if ($("pic-bench-table").dataset.h !== t) { $("pic-bench-table").innerHTML = t; $("pic-bench-table").dataset.h = t; }
     const gb = (mib) => (mib == null ? "–" : fmt(mib / 1024, 1));
     const cards = models.map((m) => {
-      const tags = [...new Set(Object.keys(byTag).filter((k) => k.startsWith(m + "__")).concat(imgs.filter((i) => i.name.startsWith(m + "__")).map((i) => {
-        const base = i.name.slice(0, -4); return /__parallel-[ab]$/.test(base) ? base.replace(/-[ab]$/, "") : base; })))]
+      const tags = [...new Set(Object.keys(byTag).filter((k) => k.startsWith(m + "__")).concat(imgs.filter((i) => i.name.startsWith(m + "__")).map((i) => norm(i.name.slice(0, -4))),
+        live.filter((j) => j.tag.startsWith(m + "__")).map((j) => norm(j.tag))))].filter((t) => MODE_ORDER.includes(t.split("__")[1]))
         .sort((a, b) => MODE_ORDER.indexOf(a.split("__")[1]) - MODE_ORDER.indexOf(b.split("__")[1]));
       return `<div class="pic-model-h">${esc(NAMES[m] || m)}</div><div class="pic-grid">` + tags.map((tag) => {
         const r = byTag[tag], mode = tag.split("__")[1];
         const pics = imgs.filter((i) => i.name === tag + ".png" || i.name.startsWith(tag + "-"));
         const th = pics.length > 1 ? `<div class="pic-pair">${pics.map((p) => `<a class="pic-thumb" href="${img("bench", p.name, p.mtime)}" target="_blank" rel="noopener"><img loading="lazy" src="${img("bench", p.name, p.mtime, true)}" alt="${esc(tag)}"></a>`).join("")}</div>`
           : pics.length ? pics.map((p) => `<a class="pic-thumb" href="${img("bench", p.name, p.mtime)}" target="_blank" rel="noopener"><img loading="lazy" src="${img("bench", p.name, p.mtime, true)}" alt="${esc(tag)}"></a>`).join("")
-          : `<div class="pic-thumb pic-thumb--wait"><span class="pic-cap">${r && r.rc !== 0 ? "No picture: the run failed" : "Running…"}</span></div>`;
+          : (() => {
+            const j = live.find((x) => norm(x.tag) === tag);
+            return j ? `<div class="pic-thumb pic-thumb--wait" data-live="${esc(tag)}"></div>`
+              : `<div class="pic-thumb pic-thumb--wait"><span class="pic-cap">${r && r.rc !== 0 ? "No picture: the run failed" : "Waiting"}</span></div>`; })();
         const pk = (r && r.peak_mib) || {};
         const cap = !r ? "<b>" + esc(MODES[mode] || mode) + "</b> · waiting for the numbers"
           : r.rc !== 0 ? `<b>${esc(MODES[mode] || mode)}</b> · failed<br><span class="err">${esc((r.error || "").slice(-240))}</span>`
@@ -290,6 +332,11 @@
       }).join("") + "</div>";
     }).join("");
     if ($("pic-bench-models").dataset.h !== cards) { $("pic-bench-models").innerHTML = cards; $("pic-bench-models").dataset.h = cards; }
+    // the running card's bars change every poll: fill them in place, so the list itself is not rebuilt
+    for (const el of $("pic-bench-models").querySelectorAll("[data-live]")) {
+      const j = live.find((x) => norm(x.tag) === el.dataset.live);
+      if (j) el.innerHTML = `<span class="pic-cap"><b>Drawing now</b> · ${secs(j.elapsed)}</span>${barsHtml(j)}`;
+    }
     $("pic-bench-note").textContent = `${res.length} runs · ${imgs.length} pictures`;
   }
 
@@ -380,9 +427,57 @@
     if (on && visible()) build();
   }
 
+  // ---- big view: clicking a picture opens it over the page instead of a new tab
+  let lb = null, lbList = [], lbAt = 0;
+  function lbShow(i) {
+    if (!lbList.length) return;
+    lbAt = (i + lbList.length) % lbList.length;
+    const a = lbList[lbAt];
+    const im = lb.querySelector("img");
+    const small = a.querySelector("img");
+    im.src = small && small.currentSrc ? small.currentSrc : "";       // the thumb at once, the full PNG when it arrives
+    const full = new Image(); full.onload = () => { if (lbList[lbAt] === a) im.src = full.src; }; full.src = a.href;
+    const item = a.closest(".pic-item, .pic-step-model");
+    const capEl = item && item.querySelector(".pic-cap");
+    lb.querySelector("figcaption").textContent = capEl ? capEl.innerText.split("\n").map((x) => x.trim()).filter(Boolean).join(" · ") : "";
+    lb.querySelector(".prev").hidden = lb.querySelector(".next").hidden = lbList.length < 2;
+  }
+  function lbOpen(a) {
+    if (!lb) {
+      document.body.insertAdjacentHTML("beforeend", `<div class="pic-lb" id="pic-lb" hidden role="dialog" aria-modal="true" aria-label="Picture">
+        <figure><img alt=""><figcaption></figcaption></figure>
+        <button class="prev" aria-label="Previous picture">‹</button><button class="next" aria-label="Next picture">›</button>
+        <button class="close" aria-label="Close">✕</button></div>`);
+      lb = $("pic-lb");
+      lb.onclick = (e) => {
+        if (e.target.closest(".prev")) return lbShow(lbAt - 1);
+        if (e.target.closest(".next")) return lbShow(lbAt + 1);
+        if (e.target.tagName !== "IMG") lbClose();                       // anywhere beside the picture closes it
+      };
+      document.addEventListener("keydown", (e) => {
+        if (!lb || lb.hidden) return;
+        if (e.key === "Escape") lbClose();
+        else if (e.key === "ArrowLeft") lbShow(lbAt - 1);
+        else if (e.key === "ArrowRight") lbShow(lbAt + 1);
+      });
+    }
+    const section = a.closest(".st-card") || $("pic");
+    lbList = [...section.querySelectorAll("a.pic-thumb[href]")];
+    lb.hidden = false;
+    document.documentElement.style.overflow = "hidden";
+    lbShow(Math.max(0, lbList.indexOf(a)));
+  }
+  function lbClose() { lb.hidden = true; document.documentElement.style.overflow = ""; }
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest("#pic a.pic-thumb[href]");
+    if (!a || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;     // ⌘-click still opens a tab
+    e.preventDefault();
+    lbOpen(a);
+  });
+
   window.addEventListener("dash:tab", (e) => {
     if (e.detail !== "pictures") return;
-    build(); if (pic) { paintForm(); paintJobs(); } paintSteps(); paintCompare(); paintBench();
+    build(); if (pic) { paintForm(); paintJobs(); } paintNow(); paintSteps(); paintCompare(); paintBench();
     loadPic(); loadBench();
   });
   if (visible()) build();

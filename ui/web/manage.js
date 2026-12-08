@@ -866,7 +866,7 @@ body.dash-drag-active,body.dash-drag-active *{cursor:grabbing!important}
       paintExtra();
     }
     polling = false;
-    if (!document.hidden) pollTimer = setTimeout(poll, tabNow === "manage" || tabNow === "monitor" ? 2000 : 5000);
+    if (!document.hidden) pollTimer = setTimeout(poll, tabNow === "manage" || tabNow === "monitor" || tabNow === "pictures" ? 2000 : 5000);
   }
   document.addEventListener("visibilitychange", () => { clearTimeout(pollTimer); if (!document.hidden) poll(); });
   // app.js has new /metrics: the RAM and fan cards and the server's history follow it

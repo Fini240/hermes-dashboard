@@ -1319,6 +1319,8 @@ def sd_jobs(pc):
         else:
             im = {"pct": 0, "note": "waits for the text encoder"}
         out.append({"model": label, "key": key, "source": "benchmark" if "/bench" in log else "picture",
+                    # the run's name: a benchmark's <model>__<mode> tag, or the picture's job id
+                    "tag": os.path.basename(log)[:-4] if log.endswith(".log") else "",
                     "elapsed": secs, "te": te, "image": im})
     out.sort(key=lambda j: -j["elapsed"])
     return out
