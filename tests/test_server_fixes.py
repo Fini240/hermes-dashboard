@@ -243,6 +243,11 @@ class NvidiaTests(unittest.TestCase):
         self.assertEqual([g["index"] for g in hw["gpus"]], [0, 1])
         self.assertEqual(hw["gpus"][1]["util"], 20)
 
+    def test_per_card_history_series(self):
+        for i in range(2):
+            for k in ("util", "mem_used", "temp", "power"):
+                self.assertIn("gpu%d_%s" % (i, k), dashboard._HIST_KEYS)
+
     def test_amd_probe_unchanged(self):
         p = dashboard.pc_stats({"gpu_busy": "40", "vram_used": "1", "vram_total": "2", "gpu_fan": "1200"}, None, None)
         self.assertEqual(p["busy"], 40)

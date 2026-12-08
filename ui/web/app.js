@@ -208,6 +208,36 @@ function bandPaths(svg, id, bands, y, l, ar) {
   bands.forEach(([value], i) => svg.querySelector(`#clip-${id}-${i} rect`).setAttribute("height", String(Math.max(0, y(value) + 10))));
   for (const g of svg.querySelectorAll(".band")) { g.querySelector(".line").setAttribute("d", l); g.querySelector(".area").setAttribute("d", ar); }
 }
+// Several cards: one thin line per card in its own colour on one shared scale, instead of the single total.
+// The tile's "GPU 0 … · GPU 1 …" line takes the same colours, so it doubles as the legend. Returns whether it drew.
+const GPU_TONES = ["accent", "info", "warn", "danger"];
+function sparkGpus(key, h, series, gpus, max, min = 0) {
+  try { return sparkGpusDraw(key, h, series, gpus, max, min); }
+  catch (e) { console.error("sparkGpus", key, e); return false; }   // a graph glitch must not blank the other cards
+}
+function sparkGpusDraw(key, h, series, gpus, max, min) {
+  const svg = $(`sp-${key}`);
+  if (!svg) return false;
+  const lines = gpus.map((g) => h[`gpu${g.index}_${series}`]);
+  const on = gpus.length > 1 && lines.some((v) => Array.isArray(v) && v.some((x) => x != null));
+  svg.classList.toggle("multi-gpu", on);
+  $(`ms-${key}`).classList.toggle("multi-gpu", on);
+  for (const g of svg.querySelectorAll(".gpu-line")) if (!on || +g.dataset.i >= gpus.length) g.remove();
+  if (!on) return false;
+  // the single total (and its temperature bands) gives way to the per-card lines
+  for (const p of svg.querySelectorAll(":scope > .line, :scope > .area, .band path")) p.setAttribute("d", "");
+  const real = lines.flat().filter((x) => x != null && !Number.isNaN(+x)).map(Number);
+  const top = Math.max(max || 0, ...real);
+  gpus.forEach((_, i) => {
+    if (!svg.querySelector(`.gpu-line[data-i="${i}"]`)) {
+      svg.insertAdjacentHTML("beforeend", `<g class="gpu-line" data-i="${i}" id="sp-${key}-g${i}" style="color:var(--st-${GPU_TONES[i % GPU_TONES.length]})">` +
+        `<path class="area" fill="currentColor" opacity=".07"/><path class="line" fill="none" stroke="currentColor" stroke-width="1.6" ` +
+        `stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></g>`);
+    }
+    spark(`sp-${key}-g${i}`, lines[i], top, min);
+  });
+  return true;
+}
 function setMetric(key, value, unit, sub) {
   $(`mv-${key}`).innerHTML = value == null ? "–" : `${esc(value)}${unit ? `<small>${esc(unit)}</small>` : ""}`;
   $(`ms-${key}`).innerHTML = subHtml(sub);
@@ -490,18 +520,25 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, has) 
   setMetric("gpu", hw.gpu_util == null ? null : fmt(hw.gpu_util), "%",
             multi ? per((g) => (g.util == null ? "–" : `${fmt(g.util)}%`)) : st.gpu_name || "");
   spark("sp-gpu", h.gpu_util, 100);
+  const cards = hw.gpus || [];
+  sparkGpus("gpu", h, "util", cards, 100);
   setMetric("vram", hw.gpu_mem_used == null ? null : gb(hw.gpu_mem_used), hw.gpu_mem_total ? `/ ${gb(hw.gpu_mem_total, 0)} GB` : "GB",
             multi ? per((g) => (g.mem_used == null ? "–" : `${gb(g.mem_used)} GB`))
                   : eng.expert_slots ? `${fmt(eng.expert_slots)} experts cached` : "");
   spark("sp-vram", h.gpu_mem_used, hw.gpu_mem_total);
+  sparkGpus("vram", h, "mem_used", cards, Math.max(0, ...cards.map((g) => g.mem_total || 0)));
   // GPU temp is the junction (hottest) sensor; VRAM has its own
   const crit = hw.gpu_temp_crit || 110;
   setMetric("temp", hw.gpu_temp == null ? null : fmt(hw.gpu_temp), "°C",
             multi ? per((g) => (g.temp == null ? "–" : `${fmt(g.temp)}°`))
                   : hw.gpu_mem_temp != null ? `VRAM ${fmt(hw.gpu_mem_temp)} °C` : "");
   spark("sp-temp", h.gpu_temp, crit, 30, TEMP_BANDS.gpu);
-  setMetric("power", hw.gpu_power == null ? null : fmt(hw.gpu_power), "W", hw.gpu_power_limit ? `of ${fmt(hw.gpu_power_limit)} W limit` : "");
+  sparkGpus("temp", h, "temp", cards, crit, 30);
+  setMetric("power", hw.gpu_power == null ? null : fmt(hw.gpu_power), "W",
+            multi ? per((g) => (g.power == null ? "–" : `${fmt(g.power)} W`))
+                  : hw.gpu_power_limit ? `of ${fmt(hw.gpu_power_limit)} W limit` : "");
   spark("sp-power", h.gpu_power, hw.gpu_power_limit);
+  sparkGpus("power", h, "power", cards, Math.max(0, ...cards.map((g) => g.power_cap || 0)));
   const gen = hw.gpu_pcie_gen_max || hw.gpu_pcie_gen;
   if (hw.gpu_pcie_rx_mb == null && hw.gpu_pcie_link) {
     // no throughput counters (AMD): the negotiated link instead, "Gen3 x16 · 8 GT/s"

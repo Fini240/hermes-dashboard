@@ -673,6 +673,12 @@ _snapshot = {"ok": False, "stale": True, "error": "starting up"}
 _HIST_KEYS = ("gpu_util", "gpu_mem_used", "gpu_temp", "gpu_power", "cpu", "tok_s", "disk_read_mb",
               "gpu_pcie_rx_mb", "prefill_tok_s_mean",
               "total_watts", "cpu_temp", "ram_pct", "gpu_fan", "gpu_mem_temp")
+# Per-card series (gpu0_util ... gpu3_power) for machines with several GPUs: the page draws one
+# line per card in its own colour on the same graph. Always kept (None without the card), so every
+# series stays the same length as the others.
+_GPU_SERIES = ("util", "mem_used", "temp", "power")
+_MAX_GPUS = 4
+_HIST_KEYS += tuple("gpu%d_%s" % (i, k) for i in range(_MAX_GPUS) for k in _GPU_SERIES)
 _hist = {k: [] for k in _HIST_KEYS}
 _hist_lock = threading.Lock()
 _agent = {"ok": None, "at": 0.0}
@@ -1064,7 +1070,8 @@ def nvidia_stats(gpus):
          "power": tot("power"), "power_cap": tot("power_cap"),
          "fan": top("fan"), "fan_max": 100.0, "fan_unit": "%",
          "gpus": [{"index": g["index"], "name": g["name"], "util": g["util"], "mem_used": g["mem_used"],
-                   "mem_total": g["mem_total"], "temp": g["temp"], "power": g["power"], "fan": g["fan"]} for g in gpus]}
+                   "mem_total": g["mem_total"], "temp": g["temp"], "power": g["power"],
+                   "power_cap": g["power_cap"], "fan": g["fan"]} for g in gpus]}
     link = {"pcie_gen": None, "pcie_gen_max": None, "pcie_width": None, "pcie_width_max": None,
             "pcie_speed": None, "pcie_link": None}
     if slow:
@@ -1258,6 +1265,9 @@ def poll_once(st, t0):
                   "tok_s": live_tok_s(snap) or 0,
                   "total_watts": p["total_watts"], "cpu_temp": p["cpu_temp"], "ram_pct": p["ram_pct"],
                   "gpu_fan": p["fan"], "gpu_mem_temp": p["temp_mem"]}
+        for g in (p.get("gpus") or [])[:_MAX_GPUS]:
+            for k in _GPU_SERIES:
+                sample["gpu%d_%s" % (g["index"], k)] = g.get(k)
     with _hist_lock:
         for k in _HIST_KEYS:
             _hist[k].append(sample.get(k))
@@ -1867,6 +1877,15 @@ class Handler(BaseHTTPRequestHandler):
             if len(mine) == n and any(v is not None for v in mine):
                 hist["gpu_temp"] = mine
                 hist["gpu_mem_temp"] = mem
+        if isinstance(hist, dict) and isinstance(hist.get("gpu_util"), list) and len(p.get("gpus") or []) > 1:
+            # Several cards: the page draws one line per card from gpuN_* series Strata does not keep.
+            # Ours are right-aligned to Strata's length (newest sample last on both), padded with gaps.
+            n = len(hist["gpu_util"])
+            with _hist_lock:
+                for k in _hist:
+                    if k.startswith("gpu") and k[3:4].isdigit() and k not in hist:
+                        v = _hist[k][-n:] if n else []
+                        hist[k] = [None] * (n - len(v)) + v
         return self._send(200, d)
 
     def _builder(self, method, path, query, raw):
