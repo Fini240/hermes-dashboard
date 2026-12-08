@@ -248,6 +248,11 @@ class NvidiaTests(unittest.TestCase):
             for k in ("util", "mem_used", "temp", "power"):
                 self.assertIn("gpu%d_%s" % (i, k), dashboard._HIST_KEYS)
 
+    def test_gpu_label(self):
+        p = dashboard.pc_stats(self.PC, 40.0, 10.0)
+        self.assertEqual(dashboard.gpu_label(p), "2× RTX 3060")
+        self.assertEqual(dashboard.gpu_label({}), dashboard.GPU_LABEL)    # AMD: the .env label
+
     def test_amd_probe_unchanged(self):
         p = dashboard.pc_stats({"gpu_busy": "40", "vram_used": "1", "vram_total": "2", "gpu_fan": "1200"}, None, None)
         self.assertEqual(p["busy"], 40)

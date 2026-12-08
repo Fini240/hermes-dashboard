@@ -1691,6 +1691,19 @@ def live_state(s, tok_s):
     return "generating" if tok_s else "idle"
 
 
+def gpu_label(p):
+    """The GPU's name for the page: NVIDIA cards name themselves ("2× RTX 3060"); anything else (amdgpu
+    has no name in sysfs) is HERMES_GPU_LABEL. So swapping cards needs no .env edit."""
+    names = [str(g.get("name") or "").replace("NVIDIA ", "").replace("GeForce ", "").strip()
+             for g in (p or {}).get("gpus") or []]
+    names = [n for n in names if n]
+    if not names:
+        return GPU_LABEL
+    if len(set(names)) == 1:
+        return names[0] if len(names) == 1 else "%d× %s" % (len(names), names[0])
+    return " + ".join(names)
+
+
 def synth_metrics(s):
     """Strata's /metrics shape, filled from this dashboard's probe — while Strata is off, loading or asleep."""
     p = s.get("pc") or {}
@@ -1705,7 +1718,7 @@ def synth_metrics(s):
             "live": live, "requests": reqs, "requests_kept": len(reqs), "totals": {}, "conversation_cache": None,
             "hardware": hardware(p, gen), "history": hist, "time": time.time(), "ts": s.get("ts"),
             "stale": bool(s.get("stale")),
-            "hardware_static": {"gpu_name": GPU_LABEL, "cpu_name": p.get("cpu_model"),
+            "hardware_static": {"gpu_name": gpu_label(p), "cpu_name": p.get("cpu_model"),
                                 "threads": p.get("ncpu"), "cores": (p.get("ncpu") or 0) // 2 or None,
                                 "psutil": True}}
 
