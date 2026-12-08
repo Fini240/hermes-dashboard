@@ -65,7 +65,7 @@ def active(unit):
 
 def busy():
     """Why the cards are not free, or None."""
-    if any(active(u) for u in ("picbench.service", "piccompare.service", "picsteps.service")):
+    if bench_running():
         return "The picture benchmark is running. Try again when it is done."
     if any(active(u) for u in running_units()):
         return "A picture is already being made."
@@ -78,6 +78,13 @@ def busy():
     if re.search(r"^engine_h3=(active|activating)$", p, re.M):
         return "The video engine is using the graphics cards."
     return None
+
+
+def bench_running():
+    """A picture benchmark run (picbench*, piccompare*, picsteps*: its runs get new names now and then)."""
+    o = subprocess.run(["systemctl", "list-units", "--no-legend", "--plain", "--state=active,activating",
+                        "picbench*", "piccompare*", "picsteps*"], capture_output=True, text=True).stdout
+    return any(l.strip() for l in o.splitlines())
 
 
 def running_units():
@@ -147,7 +154,8 @@ def start(b64):
 def run(i):
     with open(jpath(i, ".json")) as f:
         job = json.load(f)
-    args = [SD, "-W", str(job["w"]), "-H", str(job["h"]), "--seed", str(job["seed"]), "-o", jpath(i, ".png"),
+    # stdbuf: sd-cli writes its step bars to a file in blocks otherwise, and the page would see them in bursts
+    args = ["stdbuf", "-o0", "-e0", SD, "-W", str(job["w"]), "-H", str(job["h"]), "--seed", str(job["seed"]), "-o", jpath(i, ".png"),
             "-p", job["prompt"]] + MODELS[job["model"]]["args"]
     if job.get("ref"):
         args += ["-r", jpath(job["ref"], ".png")]

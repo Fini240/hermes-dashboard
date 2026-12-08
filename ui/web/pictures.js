@@ -55,7 +55,8 @@
 .pic-cmp-row:first-child{border-top:0;padding-top:0}
 .pic-cmp-prompt{font-size:var(--st-fs-sm);color:var(--st-ink-soft);line-height:1.45}
 .pic-cmp-prompt b{color:var(--st-ink)}
-.pic-grid4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--st-s-3)}
+.pic-grid4{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--st-s-3)}
+@media (max-width:900px){.pic-grid4{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:600px){.pic-grid4{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .pic-check{display:flex;gap:8px;align-items:center;font-size:var(--st-fs-sm);color:var(--st-ink-soft);cursor:pointer}
 .pic-check .muted{font-size:var(--st-fs-xs)}
@@ -90,7 +91,7 @@
 `;
   const MODES = {gpu0: "One card", "te-gpu1": "Text encoder on GPU 1", split: "Layer split", parallel: "One picture per card"};
   const MODE_ORDER = ["gpu0", "te-gpu1", "split", "parallel"];
-  const NAMES = {"z-image": "Z-Image Turbo", flux3: "Flux-3 Klein", "h3-q4": "MiniMax H3 (Q4)", "h3-q8": "MiniMax H3 (Q8)", "qwen-edit": "Qwen Image Edit"};
+  const NAMES = {higgsfield: "GPT Image 2.6", "z-image": "Z-Image Turbo", flux3: "Flux-3 Klein", "h3-q4": "MiniMax H3 (Q4)", "h3-q8": "MiniMax H3 (Q8)", "qwen-edit": "Qwen Image Edit"};
   const SIZES = [["Square", 1024, 1024], ["Landscape", 1216, 832], ["Portrait", 832, 1216]];
   const PHASE = {starting: "Starting", loading: "Loading the model", drawing: "Drawing", finishing: "Finishing"};
 
@@ -341,7 +342,9 @@
   }
 
   // Quality comparison: one row per prompt, the models side by side.
-  const CMP_MODELS = ["z-image", "flux3", "h3-q4", "h3-q8"];
+  const CMP_MODELS = ["z-image", "flux3", "h3-q4", "h3-q8", "higgsfield"];
+  // a cloud model for comparison: no time on this PC, so its caption says what it is instead
+  const CLOUD = {higgsfield: "cloud, 1.25 credits"};
   function paintCompare() {
     const c = bench && bench.compare;
     const imgs = (c && c.images) || [], res = (c && c.results) || [];
@@ -360,7 +363,8 @@
         const key = `${p}__${m}`, r = byKey[key], im = imgs.find((i) => i.name === key + ".png");
         const th = im ? `<a class="pic-thumb" href="${img("compare", im.name, im.mtime)}" target="_blank" rel="noopener"><img loading="lazy" src="${img("compare", im.name, im.mtime, true)}" alt="${esc(NAMES[m] || m)}: ${esc(text[p] || p)}"></a>`
           : `<div class="pic-thumb pic-thumb--wait"><span class="pic-cap">${r && r.rc ? "Failed" : c.done ? "No picture" : "Waiting…"}</span></div>`;
-        const cap = `<b>${esc(NAMES[m] || m)}</b>${r && r.rc === 0 && r.wall_s != null ? ` · ${secs(r.wall_s)}` : r && r.rc ? " · failed" : ""}`;
+        const cap = `<b>${esc(NAMES[m] || m)}</b>${CLOUD[m] ? ` (${esc(CLOUD[m])})`
+          : r && r.rc === 0 && r.wall_s != null ? ` · ${secs(r.wall_s)}` : r && r.rc ? " · failed" : ""}`;
         return `<div class="pic-item">${th}<div class="pic-cap">${cap}</div></div>`;
       }).join("")}</div></div>`).join("");
     if ($("pic-cmp-rows").dataset.h !== h) { $("pic-cmp-rows").innerHTML = h; $("pic-cmp-rows").dataset.h = h; }
