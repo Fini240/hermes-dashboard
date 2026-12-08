@@ -222,6 +222,34 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(dashboard.synth_metrics(self.snap(online=False))["live"]["state"], "asleep")
 
 
+class NvidiaTests(unittest.TestCase):
+    """Two RTX 3060s (08.12.2026): nvidia-smi CSV lines become totals plus a per-card list."""
+    PC = {"nvgpu0": "0, 100, 2293, 12288, 58.12, N/A, 65.12, 170.00, 70, 3, 8, 3, 16, NVIDIA GeForce RTX 3060",
+          "nvgpu1": "1, 20, 1302, 12288, 53.53, [N/A], 66.40, 170.00, 35, 3, 4, 3, 16, NVIDIA GeForce RTX 3060",
+          "mem_total": "48000000", "mem_avail": "24000000"}
+
+    def test_totals_and_cards(self):
+        p = dashboard.pc_stats(self.PC, 40.0, 10.0)
+        self.assertEqual(p["busy"], 60)                                   # mean load
+        self.assertEqual(p["vram_total"], 2 * 12288 * 1048576)            # summed memory
+        self.assertEqual(p["temp"], 58.12)                                # hottest card
+        self.assertAlmostEqual(p["power"], 131.52)                        # summed power
+        self.assertEqual(p["power_cap"], 340)
+        self.assertEqual((p["fan"], p["fan_unit"]), (70, "%"))
+        self.assertIsNone(p["temp_mem"])                                  # N/A stays unknown, not 0
+        self.assertEqual(p["pcie_link"], "Gen3 x4 · 8 GT/s")              # the slower slot
+        self.assertIsNotNone(p["total_watts"])
+        hw = dashboard.hardware(p)
+        self.assertEqual([g["index"] for g in hw["gpus"]], [0, 1])
+        self.assertEqual(hw["gpus"][1]["util"], 20)
+
+    def test_amd_probe_unchanged(self):
+        p = dashboard.pc_stats({"gpu_busy": "40", "vram_used": "1", "vram_total": "2", "gpu_fan": "1200"}, None, None)
+        self.assertEqual(p["busy"], 40)
+        self.assertNotIn("gpus", p)
+        self.assertEqual(dashboard.hardware(p)["gpu_fan_unit"], "rpm")
+
+
 if __name__ == "__main__":
     unittest.main()
 

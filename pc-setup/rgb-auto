@@ -8,7 +8,7 @@
 # while barely troubling the CPU — but heavy CPU work counts as working too.
 # Tunable from the environment so a systemd drop-in can change them without
 # editing this file — and so the idle branch can be exercised on a busy box.
-: "${GPU_BUSY:=20}"    # percent; the same threshold the ollama sleep guard uses
+: "${GPU_BUSY:=20}"    # percent; the same threshold gpu-sleep-guard uses
 : "${CPU_BUSY:=35}"    # percent across all cores
 : "${IDLE_HOLD:=20}"   # seconds of quiet before falling back to the idle colour
 : "${POLL:=3}"
@@ -17,6 +17,8 @@
 : "${IDLE_COLOR:=green}"
 
 gpu_pct() {
+  # any vendor via gpu-busy (amdgpu sysfs only until 08.12.2026)
+  if [ -x /usr/local/bin/gpu-busy ]; then /usr/local/bin/gpu-busy; return; fi
   for f in /sys/class/drm/card*/device/gpu_busy_percent; do
     if [ -f "$f" ]; then cat "$f" 2>/dev/null; return; fi
   done

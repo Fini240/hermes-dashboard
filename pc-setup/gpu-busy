@@ -1,0 +1,12 @@
+#!/bin/sh
+# Busiest GPU's load in percent (integer), any vendor. 08.12.2026: the RX 6700 XT
+# was swapped for 2x RTX 3060, and the fixed amdgpu sysfs path read "idle" forever.
+if command -v nvidia-smi >/dev/null 2>&1; then
+  v=$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null | sort -n | tail -1 | tr -cd 0-9)
+  [ -n "$v" ] && { echo "$v"; exit 0; }
+fi
+m=0
+for f in /sys/class/drm/card*/device/gpu_busy_percent; do
+  [ -r "$f" ] || continue; v=$(cat "$f" 2>/dev/null); [ "${v:-0}" -gt "$m" ] && m=$v
+done
+echo "$m"

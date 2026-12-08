@@ -98,7 +98,14 @@ if _SSH_KEY:
     ]
 
 PROBE = r"""
-for c in /sys/class/drm/card*/device; do
+# NVIDIA (2x RTX 3060 since 08.12.2026): one nvgpuN= line per card, raw CSV; the
+# server sums/averages them and fills the page's per-card list. utilization.gpu
+# is already averaged over the driver's sample window, so one read is enough.
+_nv=
+command -v nvidia-smi >/dev/null 2>&1 && _nv=$(nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.total,temperature.gpu,temperature.memory,power.draw,power.limit,fan.speed,pcie.link.gen.current,pcie.link.width.current,pcie.link.gen.max,pcie.link.width.max,name --format=csv,noheader,nounits 2>/dev/null)
+[ -n "$_nv" ] && printf '%s\n' "$_nv" | awk -F', *' '{print "nvgpu" $1 "=" $0}'
+# AMD (amdgpu sysfs), only when no NVIDIA card answered
+[ -n "$_nv" ] || for c in /sys/class/drm/card*/device; do
   [ -f "$c/gpu_busy_percent" ] || continue
   # gpu_busy_percent is an instant reading that jumps between 0 and 100 while a
   # model runs; five reads 0.1 s apart give a figure that means something.
@@ -1010,6 +1017,66 @@ def pcie_info(pc):
             "pcie_speed": speed, "pcie_link": link}
 
 
+def _nvf(v):
+    """One nvidia-smi CSV field as a float; "[N/A]", "[Not Supported]" and blanks are None."""
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def nvidia_gpus(pc):
+    """The nvgpuN= lines (raw nvidia-smi CSV) as one dict per card, in index order."""
+    out = []
+    for k in sorted((k for k in pc if k.startswith("nvgpu")), key=lambda k: int(k[5:] or 0) if k[5:].isdigit() else 0):
+        f = [x.strip() for x in str(pc[k]).split(",")]
+        if len(f) < 14:
+            continue
+        mib = lambda x: _nvf(x) * 1048576 if _nvf(x) is not None else None
+        out.append({"index": int(_nvf(f[0]) or 0), "util": _nvf(f[1]), "mem_used": mib(f[2]), "mem_total": mib(f[3]),
+                    "temp": _nvf(f[4]), "temp_mem": _nvf(f[5]), "power": _nvf(f[6]), "power_cap": _nvf(f[7]),
+                    "fan": _nvf(f[8]), "pcie_gen": _nvf(f[9]), "pcie_width": _nvf(f[10]),
+                    "pcie_gen_max": _nvf(f[11]), "pcie_width_max": _nvf(f[12]), "name": ",".join(f[13:])})
+    return out
+
+
+_GEN_GTS = {1: 2.5, 2: 5.0, 3: 8.0, 4: 16.0, 5: 32.0, 6: 64.0}
+
+
+def nvidia_stats(gpus):
+    """The single-GPU figures the page's headline tiles take, from several cards:
+    load = mean, memory and power = sum, temperature and fan = the hottest/fastest card,
+    PCIe = the slowest link (the card in the narrower slot is what limits a split model)."""
+    def vals(k):
+        return [g[k] for g in gpus if g.get(k) is not None]
+    def tot(k):
+        v = vals(k)
+        return sum(v) if v else None
+    def top(k):
+        v = vals(k)
+        return max(v) if v else None
+    util = vals("util")
+    slow = min((g for g in gpus if g.get("pcie_gen") and g.get("pcie_width")),
+               key=lambda g: _GEN_GTS.get(int(g["pcie_gen"]), 0) * g["pcie_width"], default=None)
+    p = {"busy": sum(util) / len(util) if util else None,
+         "vram_used": tot("mem_used"), "vram_total": tot("mem_total"),
+         "temp": top("temp"), "temp_mem": top("temp_mem"), "temp_edge": None, "temp_crit": None,
+         "power": tot("power"), "power_cap": tot("power_cap"),
+         "fan": top("fan"), "fan_max": 100.0, "fan_unit": "%",
+         "gpus": [{"index": g["index"], "name": g["name"], "util": g["util"], "mem_used": g["mem_used"],
+                   "mem_total": g["mem_total"], "temp": g["temp"], "power": g["power"], "fan": g["fan"]} for g in gpus]}
+    link = {"pcie_gen": None, "pcie_gen_max": None, "pcie_width": None, "pcie_width_max": None,
+            "pcie_speed": None, "pcie_link": None}
+    if slow:
+        gen, w = int(slow["pcie_gen"]), int(slow["pcie_width"])
+        link = {"pcie_gen": gen, "pcie_gen_max": int(slow["pcie_gen_max"]) if slow.get("pcie_gen_max") else None,
+                "pcie_width": w, "pcie_width_max": int(slow["pcie_width_max"]) if slow.get("pcie_width_max") else None,
+                "pcie_speed": _GEN_GTS.get(gen),
+                "pcie_link": "Gen%d x%d · %g GT/s" % (gen, w, _GEN_GTS.get(gen, 0))}
+    p.update(link)
+    return p
+
+
 def pc_stats(pc, cpu_watts, cpu_pct):
     """snap["pc"]: every figure is a number, or None when the probe had nothing."""
     mt, ma = _num(pc, "mem_total"), _num(pc, "mem_avail")
@@ -1039,6 +1106,12 @@ def pc_stats(pc, cpu_watts, cpu_pct):
         "total_watts": total,
     }
     p.update(pcie_info(pc))
+    nv = nvidia_gpus(pc)
+    if nv:
+        p.update(nvidia_stats(nv))
+        gpu_w = p["power"]
+        p["total_watts"] = ((cpu_watts + gpu_w + SYSTEM_OVERHEAD_W) / PSU_EFFICIENCY
+                            if cpu_watts is not None and gpu_w is not None else None)
     return p
 
 
@@ -1583,7 +1656,8 @@ def hardware(p, tok_s=None):
             "gpu_temp": p.get("temp"), "gpu_mem_temp": p.get("temp_mem"), "gpu_edge_temp": p.get("temp_edge"),
             "gpu_temp_crit": p.get("temp_crit"),
             "gpu_power": p.get("power"), "gpu_power_limit": p.get("power_cap"),
-            "gpu_fan": p.get("fan"), "gpu_fan_max": p.get("fan_max"),
+            "gpu_fan": p.get("fan"), "gpu_fan_max": p.get("fan_max"), "gpu_fan_unit": p.get("fan_unit") or "rpm",
+            "gpus": p.get("gpus") or [],
             "gpu_pcie_gen": p.get("pcie_gen"), "gpu_pcie_gen_max": p.get("pcie_gen_max"),
             "gpu_pcie_width": p.get("pcie_width"), "gpu_pcie_width_max": p.get("pcie_width_max"),
             "gpu_pcie_link": p.get("pcie_link"), "gpu_pcie_rx_mb": None, "gpu_pcie_tx_mb": None,

@@ -666,11 +666,12 @@
            [rp != null ? `${fmt(rp)}% used` : "", p.uptime != null ? `up ${dur(p.uptime)}` : ""]);
     push("ram", rp);
     const junction = hw.gpu_temp != null ? hw.gpu_temp : p.temp;
-    setVal("fan", p.fan != null ? fmt(p.fan) : null, "rpm", junction != null ? `GPU ${fmt(junction)} °C` : "");
+    const fanUnit = p.fan_unit || "rpm";   // NVIDIA reports % of max, amdgpu rpm
+    setVal("fan", p.fan != null ? fmt(p.fan) : null, fanUnit, junction != null ? `GPU ${fmt(junction)} °C` : "");
     push("fan", p.fan);
     for (const [k, x] of Object.entries(EXTRA)) {
       const server = hist[SERIES[k]];
-      spark(k, Array.isArray(server) ? server : H[k], x.max, MIN[k], k === "cputemp" ? D().TEMP_BANDS.cpu : null);
+      spark(k, Array.isArray(server) ? server : H[k], k === "fan" && fanUnit === "%" ? 100 : x.max, MIN[k], k === "cputemp" ? D().TEMP_BANDS.cpu : null);
     }
   }
   const spark = (k, values, max, min, bands) => { if (D() && $(`sp-${k}`)) D().spark(`sp-${k}`, values, max, min || 0, bands); };
