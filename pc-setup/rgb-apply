@@ -9,9 +9,12 @@
 # GPU had no "direct"), and a call for all devices stops at the first one that
 # refuses - which left the GPU, the fans and the mouse lit after "off"
 # (09.12.2026). Each device gets the first mode it accepts; "off" falls back to
-# black. "custom" comes before "direct": the Vengeance RGB Pro sticks hold a
-# Direct colour only while a program keeps sending it, then go back to the
-# effect stored on the stick (red), while Custom is kept by the stick itself.
+# black. The Vengeance RGB Pro sticks have no "off" or "static", hold a Direct
+# colour only while a program keeps resending it (then they go back to the
+# effect stored on the stick: red), and ignore the colour in "custom" (white).
+# What they keep by themselves is a built-in effect: "color shift" between two
+# identical colours is a steady colour, and between black and black it is off
+# (tested at the PC, 09.12.2026).
 STATE=/var/lib/hermes-rgb/state
 CLIENT="openrgb --client 127.0.0.1:6742"
 case "$1" in
@@ -32,13 +35,13 @@ failed=
 for d in $devs; do
   if [ -z "$COL" ]; then
     try -d "$d" --mode off \
-      || try -d "$d" --mode custom --color 000000 \
+      || try -d "$d" --mode "color shift" --color 000000,000000 \
       || try -d "$d" --mode direct --color 000000 \
       || try -d "$d" --mode static --color 000000 \
       || failed="$failed $d"
   else
     try -d "$d" --mode static --color "$COL" \
-      || try -d "$d" --mode custom --color "$COL" \
+      || try -d "$d" --mode "color shift" --color "$COL,$COL" \
       || try -d "$d" --mode direct --color "$COL" \
       || failed="$failed $d"
   fi
