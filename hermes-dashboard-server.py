@@ -577,6 +577,7 @@ ENGINES = ("off", "strata")   # Ollama removed 02.12.2026; "off" frees the GPU
 STRATA_MODELS = {
     "qwen3.8-flash-next-q2_0": {"variant": "q2_0", "label": "Strata Q2_0", "probe": "strata_installed_q2_0"},
     "qwen3.8-flash-next-coder-iq1_m": {"variant": "coder-iq1_m", "label": "Strata Coder IQ1_M", "probe": "strata_installed_coder_iq1_m"},
+    "hy4-flash-sq-64": {"variant": "hy4-flash-sq-64", "label": "Hy4-Flash SQ-64", "probe": "strata_installed_hy4_flash_sq_64"},
 }
 
 

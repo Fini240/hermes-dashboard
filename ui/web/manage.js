@@ -149,6 +149,8 @@
             <small class="mg-opt__sub">The full 125B model · loads in 1–3 min · keeps the PC awake</small></button>
           <button class="mg-opt" data-eng="strata" data-model="qwen3.8-flash-next-coder-iq1_m"><span class="mg-dot"></span><span class="mg-opt__name">Strata Coder</span>
             <small class="mg-opt__sub">Smaller coding variant · loads in 1–3 min · keeps the PC awake</small></button>
+          <button class="mg-opt" data-eng="strata" data-model="hy4-flash-sq-64"><span class="mg-dot"></span><span class="mg-opt__name">Hy4-Flash</span>
+            <small class="mg-opt__sub">Stronger, but slow (~1–2 tok/s, part runs off the SSD) · loads in ~2 min · ~38 GB RAM</small></button>
           <button class="mg-opt" data-eng="h3" disabled hidden aria-pressed="false"><span class="mg-dot"></span><span class="mg-opt__name">Video (H3)</span>
             <small class="mg-opt__sub" id="mg-h3-sub"></small></button>
         </div>
@@ -507,7 +509,7 @@
     engineLoading = e?.active === "strata" && (e.state === "loading" || e.state === "error");
     strataModels = s.strata_models || strataModels;
     if (!engBusy) for (const b of $("mg-eng").querySelectorAll("button:not([data-eng=h3])")) {
-      const name = b.dataset.eng === "strata" ? (b.dataset.model.endsWith("q2_0") ? "Strata Q2_0" : "Strata Coder") : "Off";
+      const name = (b.dataset.name ||= b.querySelector(".mg-opt__name").textContent);
       const on = !!e && (b.dataset.eng === "off" ? e.active == null : e.active === b.dataset.eng && (!b.dataset.model || e.model === b.dataset.model));
       b.disabled = !e || engineSwitching || (typeof busy !== "undefined" && !!busy)
         || (b.dataset.eng === "strata" && !strataModels.some((m) => m.id === b.dataset.model));
