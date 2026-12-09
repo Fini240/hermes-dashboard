@@ -5,12 +5,13 @@ The dashboard calls this over ssh as root:
   picgen models            installed models, as JSON
   picgen start <b64 json>  {model, prompt, seed?, w?, h?, ref?} -> {"ok": true, "id": ...} or {"ok": false, "error": ...}
   picgen list              the latest jobs with status and progress, as JSON
-  picgen cancel <id>
-The job itself runs as the desktop user in a transient unit (picgen-<id>), so a closed ssh does not
-kill it and the files belong to that user. Model arguments follow ~/ai-models/bench.py, the
+  picgen cancel <id>       stops a running job, or takes a waiting one out of the line
+Jobs wait in line (status "queued", 09.12.2026): one worker unit (picqueue) runs them oldest first, each
+as the desktop user in its own transient unit (picgen-<id>), so a closed ssh does not kill it, the files
+belong to that user and Stop ends just that one picture. Model arguments follow ~/ai-models/bench.py, the
 benchmark the defaults were picked from.
 """
-import base64, glob, json, os, pwd, random, re, subprocess, sys, time
+import base64, fcntl, glob, json, os, pwd, random, re, subprocess, sys, time
 
 USER = os.environ.get("PICGEN_USER", "user")
 HOME = pwd.getpwnam(USER).pw_dir
@@ -64,11 +65,10 @@ def active(unit):
 
 
 def busy():
-    """Why the cards are not free, or None."""
+    """Why the cards are not free for pictures (something else holds them), or None. Other pictures don't count:
+    a new one just waits in line."""
     if bench_running():
         return "The picture benchmark is running. Try again when it is done."
-    if any(active(u) for u in running_units()):
-        return "A picture is already being made."
     try:
         p = subprocess.run(["/usr/local/bin/llm-engine", "probe"], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.TimeoutExpired):
@@ -87,9 +87,65 @@ def bench_running():
     return any(l.strip() for l in o.splitlines())
 
 
-def running_units():
-    o = subprocess.run(["systemctl", "list-units", "--no-legend", "--plain", "picgen-*"], capture_output=True, text=True).stdout
-    return [l.split()[0] for l in o.splitlines() if l.strip()]
+class Lock:
+    """Serialises the line: start, cancel and the worker's pick of the next job."""
+    def __enter__(self):
+        os.makedirs(OUT, exist_ok=True)
+        self.f = open(os.path.join(OUT, ".queue.lock"), "a")
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+    def __exit__(self, *a):
+        self.f.close()
+
+
+def load(i):
+    try:
+        with open(jpath(i, ".json")) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def queued():
+    """Ids of the jobs waiting in line, oldest first (ids start with the time)."""
+    out = []
+    for p in glob.glob(os.path.join(OUT, "*.json")):
+        i = os.path.basename(p)[:-5]
+        j = ID.match(i) and load(i)
+        if j and j.get("status") == "queued":
+            out.append((j.get("created", 0), i))
+    return [i for _, i in sorted(out)]
+
+
+def kick():
+    """Make sure the worker runs (it exits when the line is empty)."""
+    if not active("picqueue.service"):
+        # no pipes: the caller's ssh must not wait for the worker
+        subprocess.run(["systemd-run", "--quiet", "--collect", "--unit", "picqueue", sys.argv[0], "worker"],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def worker():
+    while True:
+        with Lock():
+            line = queued()
+            if not line:
+                return
+            i = line[0]
+            job = load(i)
+            why = busy()
+            job.update(status="running" if not why else "error", started=time.time())
+            if why:
+                job["error"] = why
+            save(job)
+        if why:
+            continue
+        r = subprocess.run(["systemd-run", "--quiet", "--collect", "--wait", "--unit", "picgen-" + i, "--uid", USER,
+                            "--setenv", "HOME=" + HOME, sys.argv[0], "run", i], capture_output=True, text=True)
+        job = load(i) or job
+        if job.get("status") == "running":      # stopped or crashed before run() could say so
+            job.update(status="error", error="stopped" if r.returncode else (r.stderr or "stopped")[-300:],
+                       finished=time.time())
+            save(job)
 
 
 def jpath(i, ext):
@@ -140,15 +196,24 @@ def start(b64):
     i = time.strftime("%Y%m%d-%H%M%S") + "-%04x" % random.getrandbits(16)
     job = {"id": i, "model": m, "label": MODELS[m]["label"], "prompt": prompt, "seed": seed, "w": w, "h": h,
            "ref": ref, "sharp": bool(req.get("sharp")), "status": "queued", "created": time.time()}
-    save(job)
-    own(jpath(i, ".json"))
-    r = subprocess.run(["systemd-run", "--quiet", "--collect", "--unit", "picgen-" + i, "--uid", USER,
-                        "--setenv", "HOME=" + HOME, sys.argv[0], "run", i], capture_output=True, text=True)
-    if r.returncode != 0:
-        job.update(status="error", error=(r.stderr or "could not start")[-300:])
+    with Lock():
         save(job)
-        return {"ok": False, "error": "Could not start the job."}
+        own(jpath(i, ".json"))
+    kick()
     return {"ok": True, "id": i}
+
+
+def cancel(i):
+    with Lock():
+        j = load(i)
+        if j and j.get("status") == "queued":      # never started: just take it out of the line
+            for ext in (".json", ".log", ".preview.png"):
+                try:
+                    os.remove(jpath(i, ext))
+                except OSError:
+                    pass
+            return
+    subprocess.run(["systemctl", "stop", "picgen-%s.service" % i])
 
 
 def run(i):
@@ -163,7 +228,7 @@ def run(i):
     # cost; "vae" decodes the real look and costs 1.5-3 s a step (the "sharp preview" box).
     args += ["--preview", "vae" if job.get("sharp") else "proj", "--preview-interval", "1",
              "--preview-path", jpath(i, ".preview.png")]
-    job.update(status="running", started=time.time())
+    job.update(status="running", started=job.get("started") or time.time())
     save(job)
     with open(jpath(i, ".log"), "w") as log:
         rc = subprocess.run(args, stdout=log, stderr=subprocess.STDOUT).returncode
@@ -206,15 +271,19 @@ def progress(i):
 
 
 def listing():
-    jobs = []
+    jobs, line = [], queued()
+    if line:
+        kick()      # also heals a line whose worker exited just as a job was added
     for p in sorted((p for p in glob.glob(os.path.join(OUT, "*.json"))), reverse=True)[:40]:
         try:
             with open(p) as f:
                 j = json.load(f)
         except (OSError, ValueError):
             continue
-        if j.get("status") in ("queued", "running"):
-            if not active("picgen-%s.service" % j["id"]) and time.time() - j.get("created", 0) > 20:
+        if j.get("status") == "queued":
+            j["place"] = line.index(j["id"]) + 1 if j["id"] in line else None
+        elif j.get("status") == "running":
+            if not active("picgen-%s.service" % j["id"]) and time.time() - (j.get("started") or j.get("created", 0)) > 20:
                 j.update(status="error", error=j.get("error") or "stopped")
             else:
                 j["phase"], j["step"], j["steps"] = progress(j["id"])
@@ -241,8 +310,10 @@ def main():
     elif cmd == "list":
         out = listing()
     elif cmd == "cancel" and len(sys.argv) > 2 and ID.match(sys.argv[2]):
-        subprocess.run(["systemctl", "stop", "picgen-%s.service" % sys.argv[2]])
+        cancel(sys.argv[2])
         out = {"ok": True}
+    elif cmd == "worker":
+        return worker()
     elif cmd == "run" and len(sys.argv) > 2 and ID.match(sys.argv[2]):
         return run(sys.argv[2])
     else:

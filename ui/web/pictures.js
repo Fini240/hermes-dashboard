@@ -198,7 +198,7 @@
     $("pic-busy").hidden = !busy || running;
     $("pic-busy").textContent = busy || "";
     $("pic-go").disabled = sending || !!busy || !models.length || (edit && !rj) || (pic && pic.online === false);
-    $("pic-go").textContent = sending ? "Starting…" : "Make picture";
+    $("pic-go").textContent = sending ? "Adding…" : running ? "Add to queue" : "Make picture";
   }
 
   function jobCard(j) {
@@ -209,6 +209,8 @@
       thumb = `<a class="pic-thumb" href="${img("pic", j.id + ".png", j.mtime)}" target="_blank" rel="noopener"><img loading="lazy" src="${img("pic", j.id + ".png", j.mtime, true)}" alt="${esc(j.prompt)}"></a>`;
     } else if (err) {
       thumb = `<div class="pic-thumb pic-thumb--wait"><span class="pic-cap"><span class="err">${esc(j.error || "Failed")}</span></span></div>`;
+    } else if (j.status === "queued") {
+      thumb = `<div class="pic-thumb pic-thumb--wait"><span class="pic-cap"><b>In line${j.place ? ` · #${j.place}` : ""}</b><br>starts when the one before is done</span></div>`;
     } else {
       const pct = j.steps ? Math.round(100 * (j.step || 0) / j.steps) : null;
       if (j.preview) {
@@ -221,7 +223,7 @@
     }
     const acts = done ? `<button class="st-btn st-btn--secondary" data-act="edit" data-id="${esc(j.id)}">Change</button><button class="st-btn st-btn--secondary" data-act="again" data-id="${esc(j.id)}">Again</button>`
       : err ? `<button class="st-btn st-btn--secondary" data-act="again" data-id="${esc(j.id)}">Try again</button>`
-      : `<button class="st-btn st-btn--secondary" data-act="stop" data-id="${esc(j.id)}">Stop</button>`;
+      : `<button class="st-btn st-btn--secondary" data-act="stop" data-id="${esc(j.id)}">${j.status === "queued" ? "Remove" : "Stop"}</button>`;
     return `<div class="pic-item">${thumb}<div class="pic-cap"><b>${esc(j.label || NAMES[j.model] || j.model)}</b>${took != null ? ` · ${secs(took)}` : ""} · seed ${esc(j.seed)}<br>${esc(j.prompt.length > 90 ? j.prompt.slice(0, 90) + "…" : j.prompt)}</div>
       <div class="pic-acts">${acts}</div></div>`;
   }
