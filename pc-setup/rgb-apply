@@ -3,6 +3,13 @@
 #   rgb-apply red|purple|blue|green|off
 # Talks to the running openrgb --server: a bare `openrgb` invocation re-detects
 # every controller first and takes ~22s, while the client path is under a second.
+#
+# One device at a time: no single mode covers every controller (the Vengeance
+# DRAM and the Corsair Lighting Node have no "off" and no "static", a Sapphire
+# GPU had no "direct"), and a call for all devices stops at the first one that
+# refuses - which left the GPU, the fans and the mouse lit after "off"
+# (09.12.2026). Each device gets the first mode it accepts; "off" falls back to
+# black.
 STATE=/var/lib/hermes-rgb/state
 CLIENT="openrgb --client 127.0.0.1:6742"
 case "$1" in
@@ -14,14 +21,21 @@ case "$1" in
   *) echo "usage: rgb-apply red|purple|blue|green|off" >&2; exit 2 ;;
 esac
 
-if [ -z "$COL" ]; then
-  out=$($CLIENT --mode off 2>&1) || { echo "$out" | tail -1 >&2; exit 1; }
-else
-  # No single mode covers every controller: the Vengeance DRAM has no "static"
-  # and the Sapphire GPU has no "direct". Both passes together cover all seven,
-  # and each pass prints a harmless "mode not available" for the ones it skips.
-  out=$($CLIENT --mode static --color "$COL" 2>&1) || { echo "$out" | tail -1 >&2; exit 1; }
-  $CLIENT --mode direct --color "$COL" >/dev/null 2>&1
-fi
+devs=$($CLIENT --list-devices 2>/dev/null | sed -n 's/^\([0-9][0-9]*\): .*/\1/p')
+[ -n "$devs" ] || { echo "OpenRGB lists no devices (is openrgb.service running?)" >&2; exit 1; }
+failed=
+for d in $devs; do
+  if [ -z "$COL" ]; then
+    $CLIENT -d "$d" --mode off >/dev/null 2>&1 \
+      || $CLIENT -d "$d" --mode direct --color 000000 >/dev/null 2>&1 \
+      || $CLIENT -d "$d" --mode static --color 000000 >/dev/null 2>&1 \
+      || failed="$failed $d"
+  else
+    $CLIENT -d "$d" --mode static --color "$COL" >/dev/null 2>&1 \
+      || $CLIENT -d "$d" --mode direct --color "$COL" >/dev/null 2>&1 \
+      || failed="$failed $d"
+  fi
+done
 mkdir -p "$(dirname "$STATE")" && printf "%s" "$1" > "$STATE"
+[ -n "$failed" ] && echo "no mode worked for device(s):$failed" >&2
 echo ok

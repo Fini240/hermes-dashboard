@@ -162,6 +162,8 @@
           <button class="st-btn st-btn--secondary mg-btn danger" data-act="poweroff">Shut down</button>
           <button class="st-btn st-btn--secondary mg-boot mg-boot--restart" id="mg-reboot" data-os="windows" disabled>Restart into Windows</button>
         </div>
+        <div class="toggle-row"><span>Dark mode<br><span class="muted small" id="mg-dark-sub">screens and lights off, the PC keeps working</span></span>
+          <button class="st-toggle" id="mg-dark" role="switch" aria-checked="false" aria-label="Dark mode" disabled></button></div>
         <div class="toggle-row"><span>Monitors<br><span class="muted small" id="mg-mon-sub">–</span></span>
           <button class="st-toggle" id="mg-mon" role="switch" aria-checked="false" aria-label="Monitors" disabled></button></div>
         <p class="muted small">Suspend keeps the network card armed, so Wake brings it back; Shut down needs
@@ -200,6 +202,7 @@
     for (const b of $("mg-eng").querySelectorAll("button:not([data-eng=h3])")) b.onclick = () => doEngine(b);
     for (const b of document.querySelectorAll(".mg-btn")) b.onclick = () => doPower(b);
     $("mg-mon").onclick = doMonitors;
+    $("mg-dark").onclick = doDark;
     for (const b of $("mg-rgb").querySelectorAll("button")) b.onclick = () => post("/api/rgb", {color: b.dataset.c}, "mg-rgb-msg");
     $("mg-auto").onclick = () => post("/api/rgbauto", {on: $("mg-auto").getAttribute("aria-checked") !== "true"}, "mg-rgb-msg");
     $("mg-wake").onclick = doWake;
@@ -411,6 +414,15 @@
     b.textContent = r.ok ? "Sent" : "Failed";
     setTimeout(() => { b.textContent = label; }, 4000);
   }
+  let darkBusy = 0;
+  async function doDark() {
+    const b = $("mg-dark"); if (b.disabled) return;
+    darkBusy = Date.now();
+    const on = b.getAttribute("aria-checked") !== "true";
+    b.setAttribute("aria-checked", String(on));
+    $("mg-dark-sub").textContent = on ? "turning everything off…" : "turning screens and lights back on…";
+    await post("/api/dark", {on}, "mg-pw-msg");
+  }
   let monBusy = 0;
   async function doMonitors() {
     const b = $("mg-mon"); if (b.disabled) return;
@@ -529,6 +541,16 @@
       mb.dataset.state = m || "na"; mb.disabled = !m;
       mb.setAttribute("aria-checked", String(m === "on" || m === "mixed"));
       $("mg-mon-sub").textContent = !m ? "not available (PC off, Windows, or no display)" : m === "off" ? "off" : m === "mixed" ? "some on, some off" : "on";
+    }
+
+    // dark mode: on while the screens and the lights are both off
+    const db = $("mg-dark");
+    if (!darkBusy || Date.now() - darkBusy > 4000) {
+      darkBusy = 0;
+      db.disabled = s.dark == null;
+      db.setAttribute("aria-checked", String(!!s.dark));
+      $("mg-dark-sub").textContent = s.dark == null ? "not available (PC off or Windows)"
+        : s.dark ? "on — everything looks off, the PC keeps working" : "screens and lights off, the PC keeps working";
     }
 
     // lighting

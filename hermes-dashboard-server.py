@@ -435,7 +435,14 @@ uid=$(loginctl show-session "$sess" -p User --value)
 usr=$(loginctl show-session "$sess" -p Name --value)
 typ=$(loginctl show-session "$sess" -p Type --value)
 rt=/run/user/$uid
-if [ "$typ" = wayland ]; then
+# Hyprland (CachyOS since 12.2026): its own dispatcher; any key press or mouse move wakes the screens again
+his=$(ls -t "$rt/hypr" 2>/dev/null | head -1)
+if [ -n "$his" ] && [ -S "$rt/hypr/$his/.socket.sock" ]; then
+  [ "$act" = off ] && hy=disable || hy=enable
+  runuser -u "$usr" -- env XDG_RUNTIME_DIR="$rt" HYPRLAND_INSTANCE_SIGNATURE="$his" \
+      hyprctl dispatch "hl.dsp.dpms({ action = \"$hy\" })" 2>&1 | grep -q '^ok' \
+    || { echo "hyprctl dpms $hy failed in session $sess" >&2; exit 1; }
+elif [ "$typ" = wayland ]; then
   wd=$(ls "$rt" 2>/dev/null | grep -m1 '^wayland-[0-9]*$')
   [ -n "$wd" ] || { echo "session $sess has no wayland socket" >&2; exit 1; }
   runuser -u "$usr" -- env XDG_RUNTIME_DIR="$rt" WAYLAND_DISPLAY="$wd" \
@@ -515,6 +522,55 @@ def rgb_auto_action(on):
                        ("lighting now follows the load — red while working, "
                         "green when idle" if on else
                         "automatic lighting off — the colour stays where it is"), 30)
+
+
+# Dark mode: monitors and LEDs off together while the PC keeps working (a render, a download, Strata). The
+# lighting it switched off is remembered here, so leaving dark mode brings back exactly what was on before.
+DARK_FILE = os.environ.get("HERMES_DARK_FILE",
+                           "/data/dark.json" if os.path.isdir("/data") else os.path.expanduser("~/.hermes-dashboard/dark.json"))
+
+
+def dark_state(s):
+    """True when the screens are off and the lights are off (or the PC has no lights), False otherwise, None unknown."""
+    if not s or s.get("monitors") is None:
+        return None
+    return s.get("monitors") == "off" and s.get("rgb") in ("off", None)
+
+
+def dark_action(on):
+    """Everything looks off but keeps working (on), or back to how it was (off). Returns (ok, message)."""
+    if pc_os() == "windows":
+        return False, "dark mode is Linux-only"
+    s = _snap()
+    if on:
+        prev = {"rgb": s.get("rgb"), "rgb_auto": bool(s.get("rgb_auto"))}
+        if prev["rgb"] not in (None, "off") or prev["rgb_auto"]:     # keep what was on, not an earlier dark mode's "off"
+            try:
+                os.makedirs(os.path.dirname(DARK_FILE), exist_ok=True)
+                with open(DARK_FILE, "w") as fh:
+                    json.dump(prev, fh)
+            except OSError:
+                pass
+        ok_l, msg_l = rgb_action("off") if s.get("rgb") is not None else (True, "")
+        ok_m, msg_m = display_action("off")
+        if ok_l and ok_m:
+            return True, "dark mode on — screens and lights off, the PC keeps working; a key press at the PC wakes the screens"
+        return False, "; ".join(m for m in (msg_l if not ok_l else "", msg_m if not ok_m else "") if m)
+    ok_m, msg_m = display_action("on")
+    try:
+        with open(DARK_FILE) as fh:
+            prev = json.load(fh)
+    except (OSError, ValueError):
+        prev = {}
+    if prev.get("rgb_auto"):
+        ok_l, msg_l = rgb_auto_action(True)
+    elif prev.get("rgb") not in (None, "off"):
+        ok_l, msg_l = rgb_action(prev["rgb"])
+    else:
+        ok_l, msg_l = True, ""
+    if ok_l and ok_m:
+        return True, "dark mode off — screens on" + (", lights back as before" if prev else "")
+    return False, "; ".join(m for m in (msg_l if not ok_l else "", msg_m if not ok_m else "") if m)
 
 
 ENGINES = ("off", "strata")   # Ollama removed 02.12.2026; "off" frees the GPU
@@ -1680,6 +1736,7 @@ def poll_once(st, t0):
     snap = {"ok": True, "stale": False, "ts": t0,
             "online": pc is not None,
             "monitors": monitors,
+            "dark": dark_state({"monitors": monitors, "rgb": ((pc.get("rgb") or None) if pc and pc.get("rgb_avail") == "1" else None)}),
             "engine": engine,
             "strata_models": strata_models(pc),
             "strata_default": (pc or {}).get("strata_model") or "strata",
@@ -2676,6 +2733,8 @@ class Handler(BaseHTTPRequestHandler):
             ok, msg = boot_action(self._json_field(raw, "os"))
         elif path == "api/display":
             ok, msg = display_action(self._json_field(raw, "action"))
+        elif path == "api/dark":
+            ok, msg = dark_action(bool(self._json_field(raw, "on", False)))
         elif path == "api/rgbauto":
             ok, msg = rgb_auto_action(bool(self._json_field(raw, "on", False)))
         elif path == "api/rgb":
